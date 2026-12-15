@@ -573,7 +573,7 @@ class TestGitHubUpdater(unittest.TestCase):
             current_pid=4242,
         )
         self.assertIn("$TargetPid = 4242", script)
-        self.assertIn("Expand-Archive", script)
+        self.assertIn("ExtractToDirectory", script)
         self.assertIn("if ($_.Name -ieq 'data')", script)
         self.assertIn("Start-Process", script)
         self.assertIn("StalzoneSnowmanSolver.exe", script)
