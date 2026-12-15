@@ -39,14 +39,14 @@
 
 ### Вариант 1 — Готовый Portable-релиз (рекомендуется, Python не нужен)
 
-1. Скачайте последний архив **`StalzoneSnowmanSolver-v1.0.0-win64.zip`** со страницы [GitHub Releases](https://github.com/taransacha-oss/stalzone-snowman-solver/releases/latest).
+1. Скачайте последний архив **`StalzoneSnowmanSolver-v1.0.1-win64.zip`** со страницы [GitHub Releases](https://github.com/taransacha-oss/stalzone-snowman-solver/releases/latest).
 2. Распакуйте папку `StalzoneSnowmanSolver` в любое удобное место (например, `C:\Tools\StalzoneSnowmanSolver`).
 3. Переведите игру в режим **«Окно без рамки»** (*Borderless Windowed*) или **«Оконный»** (если планируете использовать оверлей).
 4. Запустите **`StalzoneSnowmanSolver.exe`**. При первом запуске откроется приветственное окно выбора режима и темы.
 
 > При желании проверьте контрольную сумму архива через `SHA256SUMS.txt` из релиза:
 > ```powershell
-> Get-FileHash .\StalzoneSnowmanSolver-v1.0.0-win64.zip -Algorithm SHA256
+> Get-FileHash .\StalzoneSnowmanSolver-v1.0.1-win64.zip -Algorithm SHA256
 > ```
 
 ### Вариант 2 — Запуск из исходников (Python 3.10–3.12)

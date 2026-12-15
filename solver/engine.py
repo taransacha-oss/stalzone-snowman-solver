@@ -384,7 +384,7 @@ class SnowmanSolver:
         cleaned: dict[str, dict[str, Any]] = {}
         max_depth = 0
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
             if isinstance(raw, dict):
                 for key, entry in raw.items():
                     if not isinstance(key, str) or not isinstance(entry, dict):

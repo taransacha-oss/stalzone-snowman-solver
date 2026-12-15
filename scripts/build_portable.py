@@ -28,7 +28,7 @@ DIST_DIR = PROJECT_ROOT / "dist"
 BUNDLE_NAME = "StalzoneSnowmanSolver"
 BUNDLE_DIR = DIST_DIR / BUNDLE_NAME
 EXE_NAME = f"{BUNDLE_NAME}.exe"
-FALLBACK_VERSION = "1.0.0"
+FALLBACK_VERSION = "1.0.1"
 
 PERSONAL_DATA_FILES = (
     "config.json",
@@ -74,6 +74,7 @@ def run_preflight_checks(project_root: Path = PROJECT_ROOT) -> tuple[list[str], 
     required_files = [
         project_root / "main.py",
         project_root / "stalzone_solver.spec",
+        project_root / "assets" / "app_icon.ico",
         project_root / "data" / "opening_book.json",
         project_root / "LICENSE",
         project_root / "README.md",

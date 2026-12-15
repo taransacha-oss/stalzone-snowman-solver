@@ -291,6 +291,13 @@ def build_portable_updater_script(
             "    $SourceRoot = $StagingDir",
             "}",
             "",
+            "# Replace _internal cleanly if present in update package to avoid stale DLLs/modules",
+            "$NewInternal = Join-Path $SourceRoot '_internal'",
+            "$OldInternal = Join-Path $AppDir '_internal'",
+            "if ((Test-Path -LiteralPath $NewInternal) -and (Test-Path -LiteralPath $OldInternal)) {",
+            "    Remove-Item -LiteralPath $OldInternal -Recurse -Force",
+            "}",
+            "",
             "# Copy updated files into $AppDir while preserving user data/ directory",
             "Get-ChildItem -LiteralPath $SourceRoot -Force | ForEach-Object {",
             "    if ($_.Name -ieq 'data') {",
@@ -325,7 +332,7 @@ def launch_portable_updater(
     )
     script_path = zip_path.parent / "apply_update.ps1"
     script_path.parent.mkdir(parents=True, exist_ok=True)
-    script_path.write_text(script_text, encoding="utf-8")
+    script_path.write_text(script_text, encoding="utf-8-sig")
 
     cmd = [
         "powershell.exe",

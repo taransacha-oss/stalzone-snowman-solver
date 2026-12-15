@@ -383,12 +383,15 @@ class ControlWindow(QMainWindow):
             self.chk_safe_manual.blockSignals(True)
             self.chk_safe_manual.setChecked(bool(safe_manual_mode))
             self.chk_safe_manual.blockSignals(False)
-        if safe_manual_mode and self._sync_live:
-            self._sync_live = False
-            self.chk_sync_live.blockSignals(True)
-            self.chk_sync_live.setChecked(False)
-            self.chk_sync_live.blockSignals(False)
-            self.lbl_cv_diag.setText("Безопасный ручной режим: захват экрана отключён, кликай клетки вручную.")
+        if hasattr(self, "chk_sync_live"):
+            self.chk_sync_live.setEnabled(not safe_manual_mode)
+            if safe_manual_mode:
+                if self._sync_live or self.chk_sync_live.isChecked():
+                    self._sync_live = False
+                    self.chk_sync_live.blockSignals(True)
+                    self.chk_sync_live.setChecked(False)
+                    self.chk_sync_live.blockSignals(False)
+                self.lbl_cv_diag.setText("Безопасный ручной режим: захват экрана отключён, кликай клетки вручную.")
 
     def _on_header_theme_toggle(self) -> None:
         next_theme = THEME_DARK if self._theme == THEME_WINTER else THEME_WINTER

@@ -129,7 +129,7 @@ def _anonymize_stats_json(stats_path: Path) -> str | None:
     if not stats_path.exists():
         return None
     try:
-        raw = json.loads(stats_path.read_text(encoding="utf-8"))
+        raw = json.loads(stats_path.read_text(encoding="utf-8-sig"))
         items = raw.get("records", []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
         clean_records: list[dict[str, Any]] = []
         for item in items:
@@ -159,7 +159,7 @@ def _anonymize_analytics_json(analytics_path: Path) -> str | None:
     if not analytics_path.exists():
         return None
     try:
-        raw = json.loads(analytics_path.read_text(encoding="utf-8"))
+        raw = json.loads(analytics_path.read_text(encoding="utf-8-sig"))
         items = raw.get("records", []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
         boards: list[dict[str, Any]] = []
         for item in items:
@@ -228,7 +228,7 @@ def create_diagnostic_bundle(
         # 4. Sanitized config.json
         if config_path.is_file():
             try:
-                cfg_text = config_path.read_text(encoding="utf-8", errors="replace")
+                cfg_text = config_path.read_text(encoding="utf-8-sig", errors="replace")
                 zf.writestr("config.json", sanitize_text(cfg_text))
             except OSError:
                 pass

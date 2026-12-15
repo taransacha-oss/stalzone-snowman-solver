@@ -33,34 +33,44 @@ set "PYTHON_EXE=.venv\Scripts\python.exe"
 set "PYTHONW_EXE=.venv\Scripts\pythonw.exe"
 set "ARG1=%~1"
 
-if /I "%ARG1%"=="--console" (
-    shift
-    "%PYTHON_EXE%" "main.py" --panel %1 %2 %3 %4 %5
-    if errorlevel 1 (
-        echo.
-        echo [Stalzone Snowman Solver] Process exited with code %ERRORLEVEL%.
-        pause
-    )
-) else if /I "%ARG1%"=="--tray" (
-    shift
-    if exist "%PYTHONW_EXE%" (
-        start "" "%PYTHONW_EXE%" "main.py" %1 %2 %3 %4 %5
-    ) else (
-        "%PYTHON_EXE%" "main.py" %1 %2 %3 %4 %5
-    )
-) else if /I "%ARG1%"=="--panel" (
-    shift
-    if exist "%PYTHONW_EXE%" (
-        start "" "%PYTHONW_EXE%" "main.py" --panel %1 %2 %3 %4 %5
-    ) else (
-        "%PYTHON_EXE%" "main.py" --panel %1 %2 %3 %4 %5
-    )
-) else (
-    if exist "%PYTHONW_EXE%" (
-        start "" "%PYTHONW_EXE%" "main.py" --panel %*
-    ) else (
-        "%PYTHON_EXE%" "main.py" --panel %*
-    )
-)
+if /I "%ARG1%"=="--console" goto :run_console
+if /I "%ARG1%"=="--tray" goto :run_tray
+if /I "%ARG1%"=="--panel" goto :run_panel
+goto :run_default
 
-endlocal
+:run_console
+shift
+"%PYTHON_EXE%" "main.py" --panel %1 %2 %3 %4 %5 %6 %7 %8 %9
+set "EXIT_CODE=%ERRORLEVEL%"
+if not "%EXIT_CODE%"=="0" (
+    echo.
+    echo [Stalzone Snowman Solver] Process exited with code %EXIT_CODE%.
+    pause
+)
+endlocal & exit /b %EXIT_CODE%
+
+:run_tray
+shift
+if exist "%PYTHONW_EXE%" (
+    start "" "%PYTHONW_EXE%" "main.py" %1 %2 %3 %4 %5 %6 %7 %8 %9
+) else (
+    "%PYTHON_EXE%" "main.py" %1 %2 %3 %4 %5 %6 %7 %8 %9
+)
+endlocal & exit /b 0
+
+:run_panel
+shift
+if exist "%PYTHONW_EXE%" (
+    start "" "%PYTHONW_EXE%" "main.py" --panel %1 %2 %3 %4 %5 %6 %7 %8 %9
+) else (
+    "%PYTHON_EXE%" "main.py" --panel %1 %2 %3 %4 %5 %6 %7 %8 %9
+)
+endlocal & exit /b 0
+
+:run_default
+if exist "%PYTHONW_EXE%" (
+    start "" "%PYTHONW_EXE%" "main.py" --panel %*
+) else (
+    "%PYTHON_EXE%" "main.py" --panel %*
+)
+endlocal & exit /b 0

@@ -215,7 +215,7 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         save_config(cfg, path)
         return cfg
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(raw, dict):
             raise ValueError("Config root must be a JSON object")
         default = AppConfig()

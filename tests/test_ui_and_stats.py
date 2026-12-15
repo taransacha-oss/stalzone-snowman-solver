@@ -29,7 +29,7 @@ from ui.onboarding import OnboardingDialog
 from ui.overlay import HEADER_PAD_LOGICAL, LotteryOverlay, compute_overlay_geometry
 from ui.replay_dialog import BoardReplayDialog
 from ui.themes import THEME_DARK, THEME_WINTER, get_theme_palette, get_theme_stylesheet
-from ui.tray import create_app_icon
+from ui.tray import TrayController, create_app_icon
 from ui.win32_utils import (
     OVERLAY_CHROMA_RGB,
     WDA_EXCLUDEFROMCAPTURE,
@@ -432,7 +432,21 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
             source="live",
         )
         replay = BoardReplayDialog(rec, solver=solver, theme_name=THEME_WINTER)
-        onb = OnboardingDialog(version="1.0.0", initial_theme=THEME_WINTER, initial_safe_mode=False)
+        rec_zero = BoardAnalyticsRecord(
+            timestamp="2026-12-15 20:05:00",
+            mode="snowman",
+            clicks_used=11,
+            coals_spent=11,
+            yellow_indices=[0, 7, 14, 21],
+            red_indices=[3],
+            full_reveal_seen=True,
+            move_history=[],
+            solver_replay_clicks=11,
+            duration_sec=0.0,
+            source="screenshot",
+        )
+        replay_zero = BoardReplayDialog(rec_zero, solver=solver, theme_name=THEME_WINTER)
+        onb = OnboardingDialog(version="1.0.1", initial_theme=THEME_WINTER, initial_safe_mode=False)
         try:
             self.assertEqual(replay.slider.maximum(), 4)
             self.assertIn("Шаг 0 / 4", replay.lbl_step_counter.text())
@@ -441,6 +455,13 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
             replay.set_step(4)
             self.assertIn("Финал", replay.lbl_step_title.text())
             self.assertGreater(replay.grab().width(), 500)
+
+            # Screenshot-only card (0 recorded moves): never overlay #1 СОЛВЕР on ★ КЕЙС (e.g. cell 7 = (2,2))
+            self.assertEqual(replay_zero.slider.maximum(), 0)
+            for idx, tile in enumerate(replay_zero.tiles):
+                self.assertNotIn("#1 СОЛВЕР", tile.text(), f"Unexpected #1 СОЛВЕР at cell {idx}")
+            for y_idx in rec_zero.yellow_indices:
+                self.assertIn("★ КЕЙС", replay_zero.tiles[y_idx].text())
 
             self.assertFalse(onb.selected_safe_mode)
             self.assertEqual(onb.selected_theme, THEME_WINTER)
@@ -452,6 +473,7 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
             self.assertGreater(onb.grab().width(), 500)
         finally:
             replay.close()
+            replay_zero.close()
             onb.close()
             app.processEvents()
 
@@ -510,6 +532,14 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
                 win.sync_mode_combo("turbovik")
                 self.assertEqual(win.cmb_mode.currentIndex(), 2)
 
+                # Safe manual mode disables Live sync checkbox and re-enables on exit
+                self.assertTrue(win.chk_sync_live.isEnabled())
+                win.sync_header_status(overlay_enabled=False, safe_manual_mode=True)
+                self.assertFalse(win.chk_sync_live.isEnabled())
+                self.assertFalse(win.chk_sync_live.isChecked())
+                win.sync_header_status(overlay_enabled=True, safe_manual_mode=False)
+                self.assertTrue(win.chk_sync_live.isEnabled())
+
                 win.spn_games.setValue(50)
                 win._on_run_benchmark()
                 app.processEvents()
@@ -519,6 +549,25 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
             finally:
                 win.shutdown()
                 app.processEvents()
+
+    def test_tray_safe_mode_action_trigger_emits_bool(self) -> None:
+        """Triggering TrayController.act_safe_mode must emit bool without PySide6 TypeError."""
+        app = _ensure_qapp()
+        tray = TrayController(create_app_icon())
+        emitted: list[bool] = []
+        tray.safe_mode_toggled.connect(lambda val: emitted.append(bool(val)))
+        try:
+            self.assertFalse(tray.act_safe_mode.isChecked())
+            tray.act_safe_mode.trigger()
+            app.processEvents()
+            self.assertTrue(tray.act_safe_mode.isChecked())
+            tray.act_safe_mode.trigger()
+            app.processEvents()
+            self.assertFalse(tray.act_safe_mode.isChecked())
+            self.assertEqual(emitted, [True, False])
+        finally:
+            tray.cleanup()
+            app.processEvents()
 
     def test_adaptive_idle_fps_and_app_controller_safe_mode_lifecycle(self) -> None:
         # 1. Verify adaptive idle throttling math
@@ -563,6 +612,29 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
                 self.assertFalse(ctrl.cfg.safe_manual_mode)
                 self.assertFalse(ctrl.worker.is_paused)
                 self.assertTrue(ctrl.tray.act_overlay.isEnabled())
+
+                ctrl._toggle_overlay()
+                self.assertFalse(ctrl._overlay_enabled)
+                self.assertTrue(ctrl.worker.is_paused)
+
+                # Saving unrelated settings while paused via F8 must preserve paused state
+                ctrl.cfg.capture_fps = 6.0
+                ctrl._apply_config(ctrl.cfg)
+                self.assertFalse(ctrl._overlay_enabled)
+                self.assertTrue(ctrl.worker.is_paused)
+
+                # Triggering safe mode via Tray QAction must work cleanly without TypeError
+                ctrl.tray.act_safe_mode.trigger()
+                app.processEvents()
+                self.assertTrue(ctrl.cfg.safe_manual_mode)
+                self.assertTrue(ctrl.worker.is_paused)
+                self.assertFalse(ctrl.control_window.chk_sync_live.isEnabled())
+
+                ctrl.tray.act_safe_mode.trigger()
+                app.processEvents()
+                self.assertFalse(ctrl.cfg.safe_manual_mode)
+                self.assertFalse(ctrl.worker.is_paused)
+                self.assertTrue(ctrl.control_window.chk_sync_live.isEnabled())
 
                 ctrl._toggle_overlay()
                 self.assertFalse(ctrl._overlay_enabled)

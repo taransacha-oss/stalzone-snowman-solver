@@ -13,6 +13,7 @@ block_cipher = None
 
 SPEC_DIR = Path(SPECPATH).resolve()
 OPENING_BOOK = SPEC_DIR / "data" / "opening_book.json"
+APP_ICON = SPEC_DIR / "assets" / "app_icon.ico"
 
 # Bundle only the precomputed opening book into data/ (never personal configs/logs/stats).
 DATAS = []
@@ -162,6 +163,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=str(APP_ICON) if APP_ICON.exists() else None,
 )
 
 coll = COLLECT(

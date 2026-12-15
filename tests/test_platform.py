@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,6 +33,7 @@ from diagnostics.reporter import (
     create_diagnostic_bundle,
     export_anonymized_community_dataset,
 )
+from solver.engine import SnowmanSolver
 from storage.analytics_store import BoardAnalyticsRecord, BoardAnalyticsStore, MoveTrace
 from storage.stats_store import (
     CardRecord,
@@ -46,6 +48,7 @@ from updater.github_updater import (
     compute_file_sha256,
     download_and_verify_update,
     is_newer_version,
+    launch_portable_updater,
     parse_semver,
     parse_sha256sums,
 )
@@ -71,7 +74,7 @@ class _FakeHTTPResponse:
 class TestVersionAndConfig(unittest.TestCase):
     def test_version_constants(self) -> None:
         self.assertEqual(version.APP_NAME, "Stalzone Snowman Solver")
-        self.assertEqual(version.APP_VERSION, "1.0.0")
+        self.assertEqual(version.APP_VERSION, "1.0.1")
         self.assertEqual(version.GITHUB_OWNER, "taransacha-oss")
         self.assertEqual(version.GITHUB_REPO, "taransacha-oss/stalzone-snowman-solver")
         self.assertEqual(version.REPO_URL, "https://github.com/taransacha-oss/stalzone-snowman-solver")
@@ -158,6 +161,86 @@ class TestVersionAndConfig(unittest.TestCase):
                 config.resolve_bundled_opening_book(data_dir=resolved_fallback, bundle_root=bundle_root),
                 local_book,
             )
+
+    def test_utf8_bom_json_loading_across_stores_and_opening_book(self) -> None:
+        """UTF-8 BOM JSON files (e.g., edited via PowerShell Set-Content -Encoding UTF8) must load without .corrupt reset."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_path = root / "config.json"
+            stats_path = root / "stats.json"
+            analytics_path = root / "board_analytics.json"
+            book_path = root / "opening_book.json"
+
+            cfg_payload = {"theme": "dark", "onboarding_completed": True, "capture_fps": 6.5}
+            cfg_path.write_text(json.dumps(cfg_payload), encoding="utf-8-sig")
+            loaded_cfg = config.load_config(cfg_path)
+            self.assertEqual(loaded_cfg.theme, "dark")
+            self.assertTrue(loaded_cfg.onboarding_completed)
+            self.assertEqual(loaded_cfg.capture_fps, 6.5)
+            self.assertFalse(cfg_path.with_name("config.json.corrupt").exists())
+
+            stats_payload = {
+                "records": [
+                    {
+                        "timestamp": "2026-12-15 20:00:00",
+                        "mode": "snowman",
+                        "clicks_used": 10,
+                        "cost_per_click": 1,
+                        "coals_spent": 10,
+                        "duration_sec": 12.0,
+                        "source": "live",
+                    }
+                ]
+            }
+            stats_path.write_text(json.dumps(stats_payload), encoding="utf-8-sig")
+            st = StatsStore(stats_path)
+            self.assertEqual(len(st.records), 1)
+            self.assertEqual(st.records[0].clicks_used, 10)
+            self.assertFalse(stats_path.with_name("stats.json.corrupt").exists())
+
+            analytics_payload = {
+                "version": 1,
+                "records": [
+                    {
+                        "timestamp": "2026-12-15 20:00:00",
+                        "mode": "snowman",
+                        "clicks_used": 11,
+                        "coals_spent": 11,
+                        "yellow_indices": [0, 7, 14, 21],
+                        "red_indices": [3],
+                        "full_reveal_seen": True,
+                        "move_history": [],
+                        "solver_replay_clicks": 11,
+                        "duration_sec": 15.0,
+                        "source": "live",
+                    }
+                ],
+            }
+            analytics_path.write_text(json.dumps(analytics_payload), encoding="utf-8-sig")
+            an = BoardAnalyticsStore(analytics_path)
+            self.assertEqual(len(an.records), 1)
+            self.assertEqual(an.records[0].yellow_indices, [0, 7, 14, 21])
+            self.assertFalse(analytics_path.with_name("board_analytics.json.corrupt").exists())
+
+            book_payload = {"": {"best_move": 7, "expected_clicks": 11.45}}
+            book_path.write_text(json.dumps(book_payload), encoding="utf-8-sig")
+            solver = SnowmanSolver(use_opening_book=False)
+            solver.load_opening_book(book_path)
+            self.assertEqual(solver.opening_book.get(""), {"best_move": 7, "expected_clicks": 11.45})
+
+            # Diagnostic bundle must also parse BOM-prefixed stats/analytics/config cleanly
+            bundle = create_diagnostic_bundle(
+                out_dir=root,
+                include_analytics=True,
+                config_path=cfg_path,
+                stats_path=stats_path,
+                analytics_path=analytics_path,
+                logs_dir=root / "logs",
+            )
+            with zipfile.ZipFile(bundle, "r") as zf:
+                self.assertIn("stats_anonymized.json", zf.namelist())
+                self.assertIn("analytics_anonymized.json", zf.namelist())
+                self.assertFalse(zf.read("config.json").startswith(b"\xef\xbb\xbf"))
 
 
 class TestDiagnosticsAndReporter(unittest.TestCase):
@@ -494,6 +577,86 @@ class TestGitHubUpdater(unittest.TestCase):
         self.assertIn("if ($_.Name -ieq 'data')", script)
         self.assertIn("Start-Process", script)
         self.assertIn("StalzoneSnowmanSolver.exe", script)
+
+    def test_portable_updater_utf8_bom_and_cyrillic_path_execution(self) -> None:
+        """Updater script must be written with UTF-8 BOM and execute cleanly on Cyrillic paths."""
+        with tempfile.TemporaryDirectory() as td:
+            app_dir = Path(td) / "upd_Кириллица" / "Папка Игры"
+            data_dir = app_dir / "data"
+            updates_dir = data_dir / "updates"
+            old_internal = app_dir / "_internal"
+            updates_dir.mkdir(parents=True, exist_ok=True)
+            old_internal.mkdir(parents=True, exist_ok=True)
+
+            user_cfg = data_dir / "config.json"
+            user_cfg.write_text('{"theme": "dark", "user_preserved": true}', encoding="utf-8")
+            stale_file = old_internal / "stale_old.dll"
+            stale_file.write_bytes(b"stale")
+
+            zip_path = updates_dir / "StalzoneSnowmanSolver-v1.0.1-win64.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("StalzoneSnowmanSolver/README.md", "updated v1.0.1")
+                zf.writestr("StalzoneSnowmanSolver/_internal/new_mod.pyd", b"fresh")
+                zf.writestr("StalzoneSnowmanSolver/data/config.json", '{"overwrite": true}')
+
+            with mock.patch("subprocess.Popen") as popen_mock:
+                script_path = launch_portable_updater(
+                    zip_path=zip_path,
+                    app_dir=app_dir,
+                    exe_name="NonExistent.exe",
+                    current_pid=0,
+                )
+                self.assertEqual(popen_mock.call_count, 1)
+
+            raw_bytes = script_path.read_bytes()
+            self.assertTrue(raw_bytes.startswith(b"\xef\xbb\xbf"), "apply_update.ps1 must have UTF-8 BOM")
+
+            if sys.platform == "win32":
+                proc = subprocess.run(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(script_path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, f"PS1 updater failed: {proc.stderr}\n{proc.stdout}")
+                self.assertEqual((app_dir / "README.md").read_text(encoding="utf-8"), "updated v1.0.1")
+                self.assertTrue((app_dir / "_internal" / "new_mod.pyd").exists())
+                self.assertFalse(stale_file.exists(), "Stale _internal files must be removed on update")
+                self.assertEqual(
+                    json.loads(user_cfg.read_text(encoding="utf-8")),
+                    {"theme": "dark", "user_preserved": True},
+                )
+
+    def test_start_bat_cli_mode_routing(self) -> None:
+        """start.bat must dispatch --console/--tray/--panel outside parenthesized blocks."""
+        bat_path = config.PROJECT_ROOT / "start.bat"
+        bat_text = bat_path.read_text(encoding="utf-8")
+        self.assertIn("goto :run_console", bat_text)
+        self.assertIn("goto :run_tray", bat_text)
+        self.assertIn("goto :run_panel", bat_text)
+        self.assertIn('set "EXIT_CODE=%ERRORLEVEL%"', bat_text)
+
+        venv_py = config.PROJECT_ROOT / ".venv" / "Scripts" / "python.exe"
+        if sys.platform == "win32" and venv_py.exists():
+            proc = subprocess.run(
+                ["cmd", "/c", str(bat_path), "--console", "--help"],
+                cwd=str(config.PROJECT_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"start.bat --console --help failed: {proc.stderr}\n{proc.stdout}")
+            self.assertNotIn("unrecognized arguments", proc.stderr)
+            self.assertIn("--panel", proc.stdout)
 
 
 class TestDetailedStats(unittest.TestCase):

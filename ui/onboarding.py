@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from ui.themes import THEME_DARK, THEME_WINTER, get_theme_palette, get_theme_stylesheet, normalize_theme_name
 from ui.winter_widgets import draw_faceted_crystal, draw_vector_snowflake
+from version import APP_VERSION
 
 
 class _OnboardingHero(QWidget):
@@ -83,7 +84,7 @@ class OnboardingDialog(QDialog):
 
     def __init__(
         self,
-        version: str = "1.0.0",
+        version: str = APP_VERSION,
         initial_theme: str = THEME_WINTER,
         initial_safe_mode: bool = False,
         hotkeys: dict[str, str] | None = None,

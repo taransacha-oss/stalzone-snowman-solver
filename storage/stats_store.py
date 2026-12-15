@@ -215,7 +215,7 @@ class StatsStore:
             self.records = []
             return
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = json.loads(self.path.read_text(encoding="utf-8-sig"))
             if isinstance(raw, list):
                 raw_items = raw
             elif isinstance(raw, dict) and isinstance(raw.get("records"), list):

@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.themes import THEME_WINTER, get_theme_palette, normalize_theme_name
+from version import APP_VERSION
 
 
 def draw_vector_snowflake(
@@ -101,7 +102,7 @@ class WinterHeaderBanner(QWidget):
 
     def __init__(
         self,
-        version: str = "1.0.0",
+        version: str = APP_VERSION,
         theme_name: str = THEME_WINTER,
         parent: QWidget | None = None,
     ) -> None:

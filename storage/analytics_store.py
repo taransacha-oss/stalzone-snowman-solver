@@ -132,7 +132,7 @@ class BoardAnalyticsStore:
             self.records = []
             return
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = json.loads(self.path.read_text(encoding="utf-8-sig"))
         except Exception:
             _backup_corrupt_file(self.path)
             self.records = []

@@ -631,7 +631,8 @@ class AppController(QObject):
             if self.cfg.safe_manual_mode:
                 start_panel = True
 
-        self._overlay_enabled = not bool(self.cfg.safe_manual_mode)
+        self._safe_manual_mode = bool(self.cfg.safe_manual_mode)
+        self._overlay_enabled = not self._safe_manual_mode
         self._active_mode = self.cfg.game_mode if self.cfg.game_mode != "auto" else "snowman"
         self._last_lottery_visible = False
         self._cleaned_up = False
@@ -816,6 +817,7 @@ class AppController(QObject):
     def set_safe_manual_mode(self, enabled: bool) -> None:
         """Toggle Safe Manual Mode: completely pauses screen capture and hides overlay."""
         enabled_b = bool(enabled)
+        self._safe_manual_mode = enabled_b
         self.cfg.safe_manual_mode = enabled_b
         save_config(self.cfg, self._config_path)
         if enabled_b:
@@ -1031,15 +1033,21 @@ class AppController(QObject):
             opacity=cfg.overlay_opacity,
             hotkeys=cfg.hotkeys,
         )
-        if cfg.safe_manual_mode:
+        prev_safe_mode = self._safe_manual_mode
+        new_safe_mode = bool(cfg.safe_manual_mode)
+        self._safe_manual_mode = new_safe_mode
+        if new_safe_mode:
             self._overlay_enabled = False
             self.worker.set_paused(True)
             self.overlay.set_enabled(False)
             self.overlay.hide()
-        else:
+        elif prev_safe_mode:
             self._overlay_enabled = True
             self.worker.set_paused(False)
             self.overlay.set_enabled(True)
+        else:
+            self.worker.set_paused(not self._overlay_enabled)
+            self.overlay.set_enabled(self._overlay_enabled)
         self._sync_active_mode(cfg.game_mode)
         self._sync_solver_prior()
         self.tray.sync_state(

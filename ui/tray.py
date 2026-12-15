@@ -63,7 +63,9 @@ class TrayController(QObject):
 
         self.act_safe_mode = QAction("Безопасный ручной режим (без захвата)", self.menu)
         self.act_safe_mode.setCheckable(True)
-        self.act_safe_mode.triggered.connect(self.safe_mode_toggled.emit)
+        self.act_safe_mode.triggered.connect(
+            lambda _checked=False: self.safe_mode_toggled.emit(self.act_safe_mode.isChecked())
+        )
         self.menu.addAction(self.act_safe_mode)
 
         self.act_overlay = QAction("Оверлей включён (F8)", self.menu)

@@ -214,7 +214,15 @@ class BoardReplayDialog(QDialog):
         next_move = self.record.move_history[step] if step < self._total_steps else None
         player_cell = next_move.cell if next_move is not None else -1
         solver_best = (
-            res.best_move.index if (res is not None and res.consistent and res.best_move is not None) else -1
+            res.best_move.index
+            if (
+                self._total_steps > 0
+                and next_move is not None
+                and res is not None
+                and res.consistent
+                and res.best_move is not None
+            )
+            else -1
         )
 
         self.lbl_step_counter.setText(f"Шаг {step} / {self._total_steps}")
