@@ -1,0 +1,91 @@
+name: "Bug Report / Сообщить о баге"
+description: "Report a crash, CV misread, overlay issue, or solver bug / Сообщить об ошибке, сбое распознавания или проблеме с оверлеем"
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Как быстро приложить диагностику / How to attach diagnostics
+        1. В приложении откройте панель управления (`F10`) и нажмите **«Сообщить о баге / логи»** (в шапке или на вкладке *Настройки*).
+        2. Приложение создаст обезличенный архив **`diagnostic_bundle_v*.zip`** (имя пользователя Windows и пути уже автоматически замаскированы).
+        3. Перетащите этот `.zip` прямо в поле **«Диагностический архив и логи»** ниже.
+
+        ---
+        *In the app (`F10`), click **"Сообщить о баге / логи"** to create a sanitized `diagnostic_bundle_v*.zip` and drag-and-drop it below.*
+
+  - type: input
+    id: version
+    attributes:
+      label: "Версия приложения / App Version"
+      placeholder: "v1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: "Операционная система и экран / OS & Display"
+      description: "Windows version, resolution, DPI scaling, Borderless/Windowed / Версия Windows, разрешение, масштаб, режим окна"
+      placeholder: "Windows 11, 1920x1080, 100%, Borderless Windowed"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: launch_mode
+    attributes:
+      label: "Способ запуска / Launch Mode"
+      options:
+        - "Portable .exe (GitHub Release)"
+        - "Python / start.bat (из исходников)"
+        - "Безопасный ручной режим (без захвата экрана)"
+    validations:
+      required: true
+
+  - type: input
+    id: bundle
+    attributes:
+      label: "Имя архива диагностики / Diagnostic Bundle Filename"
+      description: "Auto-filled by the app button / Заполняется автоматически кнопкой в приложении"
+      placeholder: "diagnostic_bundle_v1.0.0_YYYYMMDD_HHMMSS.zip"
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "Что произошло? / What happened?"
+      description: "Опишите проблему: вылет, неверно прочитанная клетка, не виден оверлей и т.д."
+      placeholder: "Кратко опишите проблему и ожидаемое поведение..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Шаги воспроизведения / Steps to Reproduce"
+      placeholder: |
+        1. Открыл Лотерею Снеговика / Турбовик x10
+        2. Нажал F9 / ...
+        3. Произошло ...
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Диагностический архив и логи / Diagnostic Bundle & Crash Logs"
+      description: "Перетащите файл diagnostic_bundle_*.zip сюда (drag & drop) и при необходимости оставьте фрагмент traceback."
+      placeholder: "Перетащите diagnostic_bundle_*.zip сюда..."
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: "Проверка перед отправкой / Checklist"
+      options:
+        - label: "Я проверил(а), что игра запущена в режиме «Окно без рамки» или «Оконный» (если баг связан с оверлеем)"
+          required: false
+        - label: "В сообщении и вложениях нет личных данных или паролей"
+          required: true

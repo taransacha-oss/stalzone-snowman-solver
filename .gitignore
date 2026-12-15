@@ -1,0 +1,39 @@
+# Python & virtual environments
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# PyInstaller & packaging outputs
+build/
+dist/
+*.spec.bak
+
+# Personal runtime data, logs, updates & crash backups
+data/config.json
+data/stats.json
+data/board_analytics.json
+data/logs/
+data/updates/
+*.corrupt
+*.tmp
+diagnostic_bundle_*.zip
+community_boards_*.json
+
+# Explicitly keep precomputed opening book tracked in git
+!data/opening_book.json
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo

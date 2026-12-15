@@ -1,0 +1,79 @@
+name: "Community Dataset / Поделиться раскладами (RNG Lab)"
+description: "Share anonymized community_boards_*.json to help analyze RNG patterns & improve the solver / Отправить обезличенный набор карточек"
+title: "[Dataset] "
+labels: ["community-dataset"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Спасибо за вклад в анализ закономерностей! / Thank you for contributing!
+        1. В приложении откройте вкладку **«Закономерности»** (`F10`) и нажмите **«Поделиться раскладами (GitHub)»**.
+        2. Приложение экспортирует строго обезличенный файл **`community_boards_*.json`** (только индексы клеток, режим и число ходов — **без дат, путей и личных данных**).
+        3. Перетащите `.json` файл в поле **«Файл датасета»** ниже.
+
+        ---
+        *Export `community_boards_*.json` from Tab 3 (**Pattern Lab → Share Boards**) and drag-and-drop it into the box below. Zero PII or timestamps are included.*
+
+  - type: input
+    id: version
+    attributes:
+      label: "Версия приложения / App Version"
+      placeholder: "v1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: board_count
+    attributes:
+      label: "Количество карточек / Number of Boards"
+      placeholder: "50"
+    validations:
+      required: true
+
+  - type: input
+    id: dataset_file
+    attributes:
+      label: "Имя экспортированного файла / Exported Filename"
+      description: "Auto-filled by the app button / Заполняется автоматически кнопкой в приложении"
+      placeholder: "community_boards_50.json"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: game_mode
+    attributes:
+      label: "Режим игры / Game Mode"
+      options:
+        - "Оба режима (Снеговик ×1 + Турбовик ×10)"
+        - "Только Снеговик ×1"
+        - "Только Турбовик ×10"
+    validations:
+      required: true
+
+  - type: textarea
+    id: dataset_attachment
+    attributes:
+      label: "Файл датасета (community_boards_*.json) / Attach Dataset JSON"
+      description: "Перетащите файл community_boards_*.json в это поле (drag & drop)."
+      placeholder: "Перетащите сюда community_boards_*.json..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: "Комментарии и наблюдения / Notes (optional)"
+      description: "Например: сервер/регион, дата ивента, заметили ли повторяющиеся зоны или кластеры."
+      placeholder: "Необязательно..."
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: "Подтверждение / Confirmation"
+      options:
+        - label: "Данные собраны в реальной игре (не в синтетическом симуляторе)"
+          required: true
+        - label: "Файл экспортирован через встроенную обезличенную выгрузку приложения"
+          required: true
