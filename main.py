@@ -1,17 +1,19 @@
 """Stalzone Snowman Solver — Main application entry point.
 
 Coordinates:
-- Passive live screen capture worker thread with adaptive idle FPS throttling
+- Passive live screen capture worker thread with WindowFinder game-sleep & window tracking
 - Transparent click-through Windows overlay (WDA_EXCLUDEFROMCAPTURE)
+- Lazy interactive STALZONE Zone Map overlay (stalzone.wiki/maps, Alt+M / Alt+Shift+M)
 - Interactive 5x6 drag-box calibrator
 - System tray controller & global Win32 RegisterHotKey dispatcher
-- Companion control panel (STALZONE Winter UI, Charts, Board Replay, Pattern Lab, Settings)
-- First-run onboarding, crash log recovery, sanitized bug report bundles, and GitHub auto-updater
+- Companion control panel (STALZONE Tactical PDA UI, Snowfall, Charts, Replay, Pattern Lab, Map)
+- 3-Step Auto-Setup Wizard, crash log recovery, sanitized bug report bundles, and GitHub auto-updater
 """
 
 from __future__ import annotations
 
 import argparse
+import inspect
 import logging
 import os
 import sys
@@ -19,6 +21,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -36,6 +39,7 @@ from config import (
     GridCalibration,
     load_config,
     save_config,
+    validate_map_url,
 )
 from diagnostics.logger import find_recent_crash_log, mark_crash_log_seen, setup_logging
 from diagnostics.reporter import build_github_bug_issue_url, create_diagnostic_bundle
@@ -46,9 +50,11 @@ from storage.pattern_analyzer import build_empirical_prior_weights, yellows_to_h
 from storage.stats_store import StatsStore
 from ui.calibrator import GridCalibratorOverlay
 from ui.control_window import ControlWindow
+from ui.map_overlay import MapOverlayWindow
 from ui.onboarding import OnboardingDialog
 from ui.overlay import LotteryOverlay
 from ui.tray import TrayController, create_app_icon
+from ui.winter_widgets import UpdateAvailableDialog
 from ui.win32_utils import (
     SingleInstanceGuard,
     WinHotkeyManager,
@@ -66,6 +72,7 @@ from vision.capture import ScreenCapture
 from vision.cell_classifier import CellClassifier, CellDebugInfo
 from vision.grid_detector import GridDetector, compute_cell_rects
 from vision.state_tracker import StateTracker
+from vision.window_finder import GameWindowInfo, WindowFinder
 
 logger = logging.getLogger("stalzone.main")
 
@@ -141,7 +148,7 @@ class UpdateDownloadThread(QThread):
 
 
 class CaptureWorker(QThread):
-    """Background screen-capture + CV + solver worker (~4-5 FPS active, 1 FPS idle)."""
+    """Background screen-capture + CV + solver worker (~4-5 FPS active, 1 FPS idle, ~0% CPU when game closed)."""
 
     state_updated = Signal(object, object, object, bool, bool, int, str, object)
     # (cal, board, solver_result, lottery_visible, conflict_warning, valid_cells, status_msg, cv_infos)
@@ -152,7 +159,12 @@ class CaptureWorker(QThread):
     auto_calibrated = Signal(object, int, int)  # (cal, screen_w, screen_h)
     mode_detected = Signal(str)  # "snowman" or "turbovik"
 
-    def __init__(self, cfg: AppConfig, solver: SnowmanSolver) -> None:
+    def __init__(
+        self,
+        cfg: AppConfig,
+        solver: SnowmanSolver,
+        window_finder: WindowFinder | None = None,
+    ) -> None:
         super().__init__()
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -165,6 +177,7 @@ class CaptureWorker(QThread):
         self._fps = max(1.5, min(12.0, cfg.capture_fps))
         self._auto_hide = cfg.auto_hide
         self._auto_detect_enabled = cfg.auto_detect_enabled
+        self._sleep_when_game_closed = bool(getattr(cfg, "sleep_when_game_closed", True))
         self._game_mode_pref = cfg.game_mode
         self._detected_mode = "snowman"
 
@@ -173,6 +186,13 @@ class CaptureWorker(QThread):
         self.detector = GridDetector(self.classifier)
         self.solver = solver
         self.tracker = StateTracker(self.solver)
+        self._window_finder = window_finder if window_finder is not None else WindowFinder()
+
+        # Relative window tracking state (so moving windowed STALZONE drags calibration & overlay)
+        self._anchor_hwnd: int | None = None
+        self._anchor_rel_offset: tuple[int, int] | None = None
+        self._anchor_client_size: tuple[int, int] | None = None
+        self._sleeping_game_absent: bool = False
 
         # Query primary monitor dimensions via Win32 (avoids allocating a main-thread mss DC)
         _, _, sw, sh = get_primary_monitor_rect()
@@ -221,6 +241,9 @@ class CaptureWorker(QThread):
             self._cal_version += 1
             self._pending_reset = True
             self._idle_streak = 0
+            self._anchor_hwnd = None
+            self._anchor_rel_offset = None
+            self._anchor_client_size = None
 
     def trigger_autodetect(self) -> None:
         with self._lock:
@@ -241,6 +264,7 @@ class CaptureWorker(QThread):
             self._fps = max(1.5, min(12.0, cfg.capture_fps))
             self._auto_hide = cfg.auto_hide
             self._auto_detect_enabled = cfg.auto_detect_enabled
+            self._sleep_when_game_closed = bool(getattr(cfg, "sleep_when_game_closed", True))
             self._game_mode_pref = cfg.game_mode
 
     def _effective_mode(self, mode_pref: str) -> str:
@@ -248,6 +272,33 @@ class CaptureWorker(QThread):
             return mode_pref
         with self._lock:
             return self._detected_mode
+
+    def _anchor_calibration_to_window(self, cal: GridCalibration, game_win: GameWindowInfo | None) -> None:
+        """Record relative grid offset inside game_win.client_rect for seamless window-move tracking."""
+        if game_win is not None and game_win.has_valid_client_area:
+            if WindowFinder.is_calibration_in_client(cal, game_win.client_rect):
+                self._anchor_hwnd = game_win.hwnd
+                self._anchor_rel_offset = WindowFinder.compute_relative_offset(cal, game_win.client_rect)
+                self._anchor_client_size = (game_win.client_rect[2], game_win.client_rect[3])
+                return
+        self._anchor_hwnd = None
+        self._anchor_rel_offset = None
+        self._anchor_client_size = None
+
+    def _detect_grid_in_frame(
+        self,
+        full_img,
+        screen_offset: tuple[int, int],
+        game_win: GameWindowInfo | None,
+    ) -> GridCalibration | None:
+        """Run GridDetector restricted to game_win.client_rect ROI when available, with full-frame fallback."""
+        roi = game_win.client_rect if (game_win is not None and game_win.has_valid_client_area) else None
+        sig = inspect.signature(self.detector.detect_grid)
+        if roi is not None and "roi_rect" in sig.parameters:
+            det = self.detector.detect_grid(full_img, screen_offset=screen_offset, roi_rect=roi)
+            if det is not None:
+                return det
+        return self.detector.detect_grid(full_img, screen_offset=screen_offset)
 
     def _close_thread_capture(self) -> None:
         """Close the worker thread's mss.MSS() handle cleanly to avoid GDI DC leaks."""
@@ -286,6 +337,7 @@ class CaptureWorker(QThread):
                     fps = self._fps
                     auto_hide = self._auto_hide
                     auto_detect = self._auto_detect_enabled
+                    sleep_when_closed = self._sleep_when_game_closed
                     force_auto = self._force_autodetect
                     self._force_autodetect = False
                     do_reset = self._pending_reset
@@ -334,12 +386,54 @@ class CaptureWorker(QThread):
                     continue
 
                 try:
+                    # 0. Passive WindowFinder check: ~0% CPU sleep when STALZONE is closed or minimized
+                    game_win = self._window_finder.find_game_window()
+                    if sleep_when_closed and not force_auto:
+                        if game_win is None or game_win.is_minimized or not game_win.has_valid_client_area:
+                            if not self._sleeping_game_absent:
+                                self._sleeping_game_absent = True
+                                self.state_updated.emit(
+                                    cal,
+                                    self.tracker.board.copy(),
+                                    self._last_result,
+                                    False,
+                                    False,
+                                    0,
+                                    "Сон захвата: STALZONE закрыт или свёрнут",
+                                    None,
+                                )
+                            self._idle_streak = max(self._idle_streak + 1, IDLE_THROTTLE_FRAMES)
+                            self._stop_event.wait(IDLE_INTERVAL_SEC)
+                            continue
+                    self._sleeping_game_absent = False
+
+                    # Keep calibration anchored to moving windowed STALZONE automatically
+                    if cal is not None and game_win is not None and game_win.has_valid_client_area:
+                        if self._anchor_hwnd == game_win.hwnd and self._anchor_rel_offset is not None:
+                            moved = WindowFinder.translate_calibration(
+                                cal,
+                                self._anchor_rel_offset,
+                                game_win.client_rect,
+                                prev_client_size=self._anchor_client_size,
+                            )
+                            if (moved.x, moved.y, moved.w, moved.h) != (cal.x, cal.y, cal.w, cal.h):
+                                cal = moved
+                                self._anchor_client_size = (game_win.client_rect[2], game_win.client_rect[3])
+                                self._anchor_rel_offset = WindowFinder.compute_relative_offset(
+                                    moved, game_win.client_rect
+                                )
+                                with self._lock:
+                                    if self._cal_version == cal_ver:
+                                        self._calibration = moved
+                        elif WindowFinder.is_calibration_in_client(cal, game_win.client_rect):
+                            self._anchor_calibration_to_window(cal, game_win)
+
                     # 1. Auto-detect grid if requested or no calibration exists yet
                     if force_auto or (cal is None and auto_detect and (t_loop - self._last_autodetect_ts) >= 1.2):
                         self._last_autodetect_ts = t_loop
                         full_img, (mon_x, mon_y, mon_w, mon_h) = self.capture.grab_primary_screen()
                         self._screen_w, self._screen_h = mon_w, mon_h
-                        detected = self.detector.detect_grid(full_img, screen_offset=(mon_x, mon_y))
+                        detected = self._detect_grid_in_frame(full_img, (mon_x, mon_y), game_win)
                         if detected is not None:
                             accepted = False
                             with self._lock:
@@ -349,6 +443,7 @@ class CaptureWorker(QThread):
                                     accepted = True
                             if accepted:
                                 cal = detected
+                                self._anchor_calibration_to_window(detected, game_win)
                                 self._idle_streak = 0
                                 self.tracker.reset_card()
                                 self.auto_calibrated.emit(detected, mon_w, mon_h)
@@ -378,7 +473,7 @@ class CaptureWorker(QThread):
                                 (self.tracker.lottery_visible if auto_hide else True) if cal is not None else False,
                                 False,
                                 0,
-                                "Сетка 5×6 не найдена — открой лотерею или жми F9",
+                                "Сетка 5×6 не найдена — откройте лотерею или нажмите F9",
                                 self._last_cv_infos,
                             )
 
@@ -433,7 +528,7 @@ class CaptureWorker(QThread):
                                 if self._bad_cal_streak >= 8 and (t_loop - self._last_autodetect_ts) >= 2.5:
                                     self._last_autodetect_ts = t_loop
                                     full_img, (f_mx, f_my, f_mw, f_mh) = self.capture.grab_primary_screen()
-                                    re_det = self.detector.detect_grid(full_img, screen_offset=(f_mx, f_my))
+                                    re_det = self._detect_grid_in_frame(full_img, (f_mx, f_my), game_win)
                                     if re_det is not None:
                                         shifted = (
                                             abs(re_det.x - cal.x) > 12
@@ -461,6 +556,7 @@ class CaptureWorker(QThread):
                                                         cal = re_det
                                                         self._bad_cal_streak = 0
                                                         self._idle_streak = 0
+                                                self._anchor_calibration_to_window(re_det, game_win)
                                                 self.tracker.reset_card()
                                                 self.auto_calibrated.emit(re_det, f_mw, f_mh)
                                                 continue
@@ -588,7 +684,7 @@ class CaptureWorker(QThread):
 
 
 class AppController(QObject):
-    """Top-level coordinator connecting overlay, worker, hotkeys, tray, updater, and control panel."""
+    """Top-level coordinator connecting overlay, map overlay, worker, hotkeys, tray, updater, and panel."""
 
     def __init__(
         self,
@@ -615,17 +711,22 @@ class AppController(QObject):
         self.app.setWindowIcon(self.icon)
         self.app.setQuitOnLastWindowClosed(False)
 
-        # First-run Onboarding (skipped in automated tests via skip_onboarding=True)
+        launch_manual_cal = False
+
+        # First-run 3-Step Auto-Setup Wizard (skipped in automated tests via skip_onboarding=True)
         if not self.cfg.onboarding_completed and not skip_onboarding:
             dlg = OnboardingDialog(
                 version=APP_VERSION,
                 initial_theme=self.cfg.theme,
                 initial_safe_mode=self.cfg.safe_manual_mode,
                 hotkeys=self.cfg.hotkeys,
+                initial_snowfall_enabled=self.cfg.snowfall_enabled,
+                initial_snowfall_intensity=self.cfg.snowfall_intensity,
+                initial_sleep_when_closed=self.cfg.sleep_when_game_closed,
             )
             if dlg.exec() == OnboardingDialog.DialogCode.Accepted:
-                self.cfg.theme = dlg.selected_theme
-                self.cfg.safe_manual_mode = dlg.selected_safe_mode
+                self._apply_wizard_result(dlg.get_result(), persist=False)
+                launch_manual_cal = dlg.manual_calibration_requested and not self.cfg.safe_manual_mode
             self.cfg.onboarding_completed = True
             save_config(self.cfg, self._config_path)
             if self.cfg.safe_manual_mode:
@@ -638,6 +739,7 @@ class AppController(QObject):
         self._cleaned_up = False
         self._update_check_thread: UpdateCheckThread | None = None
         self._update_dl_thread: UpdateDownloadThread | None = None
+        self._update_dialog: UpdateAvailableDialog | None = None
 
         # UI components
         self.overlay = LotteryOverlay()
@@ -652,6 +754,10 @@ class AppController(QObject):
         self.overlay.set_game_mode(self._active_mode)
         self.overlay.set_enabled(self._overlay_enabled and not self.cfg.safe_manual_mode)
 
+        # Strictly lazy interactive STALZONE Map Overlay (0 Chromium / 0 RAM until Alt+M!)
+        self.map_overlay = MapOverlayWindow()
+        self.map_overlay.apply_config(self.cfg)
+
         self.calibrator = GridCalibratorOverlay()
         self.control_window = ControlWindow(
             self.cfg, self.solver, self.stats, self.icon, analytics_store=self.analytics
@@ -662,10 +768,11 @@ class AppController(QObject):
             self.cfg.minimal_mode,
             self.cfg.game_mode,
             safe_manual_mode=self.cfg.safe_manual_mode,
+            map_click_through=self.cfg.map_click_through,
         )
         self.tray.sync_hotkeys(self.cfg.hotkeys)
 
-        # Global Win32 hotkeys
+        # Global Win32 hotkeys (includes toggle_map & toggle_map_clickthrough)
         self.hotkeys = WinHotkeyManager(self)
         self.hotkeys.install(self.app)
         self.hotkeys.register_all(self.cfg.hotkeys)
@@ -676,6 +783,7 @@ class AppController(QObject):
             self.worker.set_paused(True)
 
         self._connect_signals()
+        self._sync_map_ui()
         self.app.aboutToQuit.connect(self._cleanup)
         self.tray.show()
         self.worker.start()
@@ -692,11 +800,15 @@ class AppController(QObject):
         elif not self.hotkeys.last_errors:
             hk_cal = self.cfg.hotkeys.get("calibrate", "F9")
             hk_pan = self.cfg.hotkeys.get("toggle_panel", "F10")
+            hk_map = self.cfg.hotkeys.get("toggle_map", "Alt+M")
             self.tray.notify(
                 f"{APP_NAME} v{APP_VERSION} запущен",
-                f"Открой Лотерею Снеговика — сетка найдётся сама!\n"
-                f"[{hk_cal}] Калибровка рамкой  ·  [{hk_pan}] Панель управления",
+                f"Откройте Лотерею Снеговика — сетка найдётся сама.\n"
+                f"[{hk_cal}] Сетка  ·  [{hk_pan}] Панель  ·  [{hk_map}] Карта Зоны",
             )
+
+        if launch_manual_cal:
+            QTimer.singleShot(250, self._start_calibration)
 
         # Check for unacknowledged crash logs from previous session (non-blocking)
         if not skip_onboarding:
@@ -707,6 +819,21 @@ class AppController(QObject):
         # Startup GitHub release check (skipped in tests via check_updates=False)
         if check_updates and self.cfg.check_updates_on_startup:
             self.start_update_check(manual=False)
+
+    def _apply_wizard_result(self, result: dict[str, Any], persist: bool = True) -> None:
+        self.cfg.theme = result["theme"]
+        self.cfg.safe_manual_mode = bool(result["safe_manual_mode"])
+        self.cfg.snowfall_enabled = bool(result["snowfall_enabled"])
+        self.cfg.snowfall_intensity = str(result["snowfall_intensity"])
+        self.cfg.sleep_when_game_closed = bool(result["sleep_when_game_closed"])
+        if isinstance(result.get("hotkeys"), dict):
+            self.cfg.hotkeys.update(result["hotkeys"])
+        det_cal = result.get("detected_calibration")
+        det_size = result.get("detected_screen_size")
+        if det_cal is not None and det_size is not None:
+            self.cfg.set_calibration(int(det_size[0]), int(det_size[1]), det_cal)
+        if persist:
+            save_config(self.cfg, self._config_path)
 
     def _connect_signals(self) -> None:
         # Worker -> UI
@@ -725,10 +852,18 @@ class AppController(QObject):
         self.calibrator.auto_detect_requested.connect(self._on_auto_detect_requested)
         self.calibrator.cancelled.connect(self._on_calibration_cancelled)
 
+        # Map Overlay -> AppController
+        self.map_overlay.settings_changed.connect(self._on_map_overlay_settings_changed)
+        self.map_overlay.visibility_changed.connect(lambda _vis: self._sync_map_ui())
+        self.map_overlay.click_through_changed.connect(lambda _ct: self._sync_map_ui())
+        self.map_overlay.engine_state_changed.connect(lambda _st: self._sync_map_ui())
+
         # Tray
         self.tray.toggle_overlay_requested.connect(self._toggle_overlay)
         self.tray.toggle_minimal_requested.connect(self._toggle_minimal)
         self.tray.safe_mode_toggled.connect(self.set_safe_manual_mode)
+        self.tray.toggle_map_requested.connect(self._toggle_map)
+        self.tray.map_click_through_toggled.connect(self._set_map_click_through)
         self.tray.calibrate_requested.connect(self._start_calibration)
         self.tray.auto_detect_requested.connect(self._on_auto_detect_requested)
         self.tray.reset_card_requested.connect(self._reset_card)
@@ -747,10 +882,25 @@ class AppController(QObject):
         self.control_window.adaptive_prior_changed.connect(self._on_adaptive_prior_changed)
         self.control_window.theme_changed.connect(self._on_theme_changed)
         self.control_window.safe_mode_changed.connect(self.set_safe_manual_mode)
+        self.control_window.snowfall_changed.connect(self._on_snowfall_changed)
         self.control_window.check_updates_requested.connect(lambda: self.start_update_check(manual=True))
         self.control_window.update_now_requested.connect(self._on_update_now_requested)
         self.control_window.skip_version_requested.connect(self._on_skip_version_requested)
         self.control_window.bug_report_requested.connect(self._on_bug_report_requested)
+        self.control_window.run_wizard_requested.connect(self._run_setup_wizard)
+
+        # Control Window Map Tab -> MapOverlayWindow
+        self.control_window.toggle_map_requested.connect(self._toggle_map)
+        self.control_window.map_click_through_requested.connect(self._set_map_click_through)
+        self.control_window.map_unload_requested.connect(self._unload_map_engine)
+        self.control_window.map_open_browser_requested.connect(self.map_overlay.open_in_browser)
+        self.control_window.map_preset_requested.connect(self._set_map_preset)
+        self.control_window.map_opacity_requested.connect(self._set_map_opacity)
+        self.control_window.map_url_requested.connect(self._set_map_url)
+        self.control_window.map_compact_css_requested.connect(self._set_map_compact_css)
+        self.control_window.map_exclude_capture_requested.connect(self._set_map_exclude_capture)
+        self.control_window.map_auto_unload_requested.connect(self._set_map_auto_unload)
+        self.control_window.map_reset_position_requested.connect(self._reset_map_position)
 
     def _on_worker_state(
         self,
@@ -814,6 +964,130 @@ class AppController(QObject):
         save_config(self.cfg, self._config_path)
         self.overlay.set_theme(theme_name)
 
+    def _on_snowfall_changed(self, enabled: bool, intensity: str) -> None:
+        self.cfg.snowfall_enabled = bool(enabled)
+        self.cfg.snowfall_intensity = str(intensity)
+        save_config(self.cfg, self._config_path)
+
+    def _run_setup_wizard(self) -> None:
+        """Re-open the 3-step Auto-Setup Wizard from Settings tab."""
+        dlg = OnboardingDialog(
+            version=APP_VERSION,
+            initial_theme=self.cfg.theme,
+            initial_safe_mode=self.cfg.safe_manual_mode,
+            hotkeys=self.cfg.hotkeys,
+            parent=self.control_window if self.control_window.isVisible() else None,
+            initial_snowfall_enabled=self.cfg.snowfall_enabled,
+            initial_snowfall_intensity=self.cfg.snowfall_intensity,
+            initial_sleep_when_closed=self.cfg.sleep_when_game_closed,
+            active_hotkey_errors=self.hotkeys.last_errors,
+        )
+        if dlg.exec() != OnboardingDialog.DialogCode.Accepted:
+            return
+        res = dlg.get_result()
+        self._apply_wizard_result(res, persist=False)
+        det_cal = res.get("detected_calibration")
+        if det_cal is not None:
+            self.worker.set_calibration(det_cal)
+        self._apply_config(self.cfg, show_dialog=False)
+        self.control_window.sync_from_config(self.cfg)
+        if res.get("manual_calibration_requested") and not self.cfg.safe_manual_mode:
+            QTimer.singleShot(150, self._start_calibration)
+
+    # ------------------------------------------------------------------
+    # Interactive Zone Map Overlay Controls
+    # ------------------------------------------------------------------
+    def _sync_map_ui(self) -> None:
+        if not shiboken_is_valid(self.map_overlay):
+            return
+        ct = self.map_overlay.is_click_through()
+        vis = self.map_overlay.isVisible()
+        state = self.map_overlay.engine_state()
+        self.tray.sync_map_state(ct)
+        if shiboken_is_valid(self.control_window):
+            self.control_window.sync_map_state(state, vis, ct, cfg=self.cfg)
+
+    def _on_map_overlay_settings_changed(self, partial: dict[str, Any]) -> None:
+        if not isinstance(partial, dict):
+            return
+        changed = False
+        for key in (
+            "map_preset",
+            "map_opacity",
+            "map_click_through",
+            "map_rect",
+            "map_url",
+            "map_compact_css",
+            "map_exclude_capture",
+            "map_auto_unload_minutes",
+        ):
+            if key in partial and hasattr(self.cfg, key):
+                setattr(self.cfg, key, partial[key])
+                changed = True
+        if changed:
+            save_config(self.cfg, self._config_path)
+            self._sync_map_ui()
+
+    def _toggle_map(self) -> None:
+        self.map_overlay.toggle_visible()
+        self._sync_map_ui()
+
+    def _toggle_map_clickthrough(self) -> None:
+        self.map_overlay.toggle_click_through()
+        self._sync_map_ui()
+
+    def _set_map_click_through(self, enabled: bool) -> None:
+        self.cfg.map_click_through = bool(enabled)
+        self.map_overlay.set_click_through(bool(enabled), emit_settings=False)
+        save_config(self.cfg, self._config_path)
+        self._sync_map_ui()
+
+    def _unload_map_engine(self) -> None:
+        self.map_overlay.unload_engine()
+        self._sync_map_ui()
+
+    def _set_map_preset(self, preset: str) -> None:
+        self.cfg.map_preset = preset
+        self.map_overlay.apply_preset(preset, emit_settings=False)
+        save_config(self.cfg, self._config_path)
+        self._sync_map_ui()
+
+    def _set_map_opacity(self, opacity: float) -> None:
+        clamped = max(0.30, min(1.0, float(opacity)))
+        self.cfg.map_opacity = clamped
+        self.map_overlay.set_opacity(clamped, emit_settings=False)
+        save_config(self.cfg, self._config_path)
+
+    def _set_map_url(self, url: str) -> None:
+        clean = validate_map_url(url)
+        self.cfg.map_url = clean
+        self.map_overlay.set_url(clean, reload_now=True, emit_settings=False)
+        save_config(self.cfg, self._config_path)
+        self._sync_map_ui()
+
+    def _set_map_compact_css(self, enabled: bool) -> None:
+        self.cfg.map_compact_css = bool(enabled)
+        self.map_overlay.set_compact_css(bool(enabled))
+        save_config(self.cfg, self._config_path)
+
+    def _set_map_exclude_capture(self, enabled: bool) -> None:
+        self.cfg.map_exclude_capture = bool(enabled)
+        self.map_overlay.set_exclude_capture(bool(enabled))
+        save_config(self.cfg, self._config_path)
+
+    def _set_map_auto_unload(self, minutes: int) -> None:
+        clamped = max(0, min(60, int(minutes)))
+        self.cfg.map_auto_unload_minutes = clamped
+        self.map_overlay.set_auto_unload_minutes(clamped)
+        save_config(self.cfg, self._config_path)
+
+    def _reset_map_position(self) -> None:
+        self.cfg.map_rect = []
+        self.cfg.map_preset = "pda_center"
+        self.map_overlay.reset_position()
+        save_config(self.cfg, self._config_path)
+        self._sync_map_ui()
+
     def set_safe_manual_mode(self, enabled: bool) -> None:
         """Toggle Safe Manual Mode: completely pauses screen capture and hides overlay."""
         enabled_b = bool(enabled)
@@ -834,6 +1108,7 @@ class AppController(QObject):
             self.cfg.minimal_mode,
             self.cfg.game_mode,
             safe_manual_mode=enabled_b,
+            map_click_through=self.cfg.map_click_through,
         )
         self.control_window.sync_header_status(
             self._overlay_enabled, enabled_b, lottery_visible=(False if enabled_b else self._last_lottery_visible)
@@ -919,6 +1194,10 @@ class AppController(QObject):
             self._toggle_panel()
         elif action == "reset_card":
             self._reset_card()
+        elif action == "toggle_map":
+            self._toggle_map()
+        elif action == "toggle_map_clickthrough":
+            self._toggle_map_clickthrough()
 
     def _toggle_overlay(self) -> None:
         if self.cfg.safe_manual_mode:
@@ -935,6 +1214,7 @@ class AppController(QObject):
             self.cfg.minimal_mode,
             self.cfg.game_mode,
             safe_manual_mode=self.cfg.safe_manual_mode,
+            map_click_through=self.cfg.map_click_through,
         )
         self.control_window.sync_header_status(
             self._overlay_enabled, self.cfg.safe_manual_mode, lottery_visible=self._last_lottery_visible
@@ -955,6 +1235,7 @@ class AppController(QObject):
             self.cfg.minimal_mode,
             self.cfg.game_mode,
             safe_manual_mode=self.cfg.safe_manual_mode,
+            map_click_through=self.cfg.map_click_through,
         )
         self.control_window.sync_minimal_checkbox(self.cfg.minimal_mode)
 
@@ -984,7 +1265,7 @@ class AppController(QObject):
         self.cfg.clear_calibration(sw, sh)
         save_config(self.cfg, self._config_path)
         self.worker.set_calibration(None)
-        self.tray.notify("Калибровка сброшена", "Включён автопоиск сетки 5×6 (или жми F9).")
+        self.tray.notify("Калибровка сброшена", "Включён автопоиск сетки 5×6 (или нажмите F9).")
 
     def _reset_card(self) -> None:
         self.worker.request_reset()
@@ -995,6 +1276,7 @@ class AppController(QObject):
         else:
             self.control_window.refresh_stats()
             self.control_window.refresh_analytics()
+            self._sync_map_ui()
             self.control_window.show()
             self.control_window.raise_()
             self.control_window.activateWindow()
@@ -1016,16 +1298,19 @@ class AppController(QObject):
             self.cfg.minimal_mode,
             self.cfg.game_mode,
             safe_manual_mode=self.cfg.safe_manual_mode,
+            map_click_through=self.cfg.map_click_through,
         )
         self.control_window.sync_mode_combo(mode)
 
-    def _apply_config(self, cfg: AppConfig) -> None:
+    def _apply_config(self, cfg: AppConfig, show_dialog: bool = True) -> None:
         self.cfg = cfg
         save_config(cfg, self._config_path)
         self.hotkeys.register_all(cfg.hotkeys)
         self.worker.apply_config(cfg)
         self.overlay.set_theme(cfg.theme)
         self.control_window.apply_theme(cfg.theme)
+        self.control_window.apply_snowfall_settings(cfg.snowfall_enabled, cfg.snowfall_intensity)
+        self.map_overlay.apply_config(cfg)
         self.overlay.configure(
             minimal_mode=cfg.minimal_mode,
             show_runner_up=cfg.show_runner_up,
@@ -1055,13 +1340,15 @@ class AppController(QObject):
             cfg.minimal_mode,
             cfg.game_mode,
             safe_manual_mode=cfg.safe_manual_mode,
+            map_click_through=cfg.map_click_through,
         )
         self.tray.sync_hotkeys(cfg.hotkeys)
         self.control_window.sync_header_status(
             self._overlay_enabled, cfg.safe_manual_mode, lottery_visible=self._last_lottery_visible
         )
+        self._sync_map_ui()
 
-        if self.control_window.isVisible():
+        if show_dialog and self.control_window.isVisible():
             self.control_window.show_settings_apply_result(self.hotkeys.last_errors)
         elif self.hotkeys.last_errors:
             err_lines = "\n".join(f"{act}: {msg}" for act, msg in self.hotkeys.last_errors.items())
@@ -1093,13 +1380,46 @@ class AppController(QObject):
         if not manual and self.cfg.skipped_version and info.version == self.cfg.skipped_version:
             return
         self.control_window.update_banner.show_update(info)
-        if manual and not self.control_window.isVisible():
-            self.control_window.show()
-            self.control_window.raise_()
         self.tray.notify(
             f"Доступно обновление v{info.version}",
-            "Откройте панель управления (F10), чтобы установить обновление в один клик.",
+            "Нажмите «Скачать сейчас» в окне уведомления или панели управления (F10).",
         )
+        self._show_update_dialog(info)
+
+    def _show_update_dialog(self, info: UpdateInfo) -> None:
+        """Show non-blocking Tactical PDA UpdateAvailableDialog for a discovered release."""
+        if self._update_dialog is not None and shiboken_is_valid(self._update_dialog):
+            try:
+                self._update_dialog.close()
+                self._update_dialog.deleteLater()
+            except RuntimeError:
+                pass
+            self._update_dialog = None
+
+        parent = self.control_window if self.control_window.isVisible() else None
+        dlg = UpdateAvailableDialog(
+            info,
+            current_version=APP_VERSION,
+            theme_name=self.cfg.theme,
+            parent=parent,
+        )
+        dlg.action_chosen.connect(self._on_update_dialog_action)
+        self._update_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def _on_update_dialog_action(self, action: str, info: UpdateInfo) -> None:
+        if action == UpdateAvailableDialog.ACTION_DOWNLOAD:
+            if not self.control_window.isVisible():
+                self.control_window.show()
+            self.control_window.raise_()
+            self.control_window.activateWindow()
+            self._on_update_now_requested(info)
+        elif action == UpdateAvailableDialog.ACTION_SKIP:
+            self.control_window.update_banner.setVisible(False)
+            self._on_skip_version_requested(info.version)
+        # ACTION_LATER: dismiss dialog for this session while leaving update_banner available in ControlWindow
 
     def _on_update_up_to_date(self, manual: bool) -> None:
         if manual:
@@ -1237,7 +1557,7 @@ class AppController(QObject):
             self.control_window,
             "Диагностический архив создан",
             f"Обезличенный архив логов (без имени пользователя и личных путей) сохранён:\n{bundle_path}\n\n"
-            "В браузере открыта форма GitHub Bug Report — просто перетащите этот .zip файл в поле отчёта!",
+            "В браузере открыта форма GitHub Bug Report — перетащите этот .zip файл в поле отчёта.",
         )
 
     def _cleanup(self) -> None:
@@ -1274,6 +1594,21 @@ class AppController(QObject):
                 except RuntimeError:
                     pass
 
+        if self._update_dialog is not None and shiboken_is_valid(self._update_dialog):
+            try:
+                self._update_dialog.hide()
+                self._update_dialog.close()
+                shiboken_delete(self._update_dialog)
+            except RuntimeError:
+                pass
+            self._update_dialog = None
+        if shiboken_is_valid(self.map_overlay):
+            try:
+                self.map_overlay.shutdown()
+            except Exception:
+                pass
+            if shiboken_is_valid(self.map_overlay):
+                shiboken_delete(self.map_overlay)
         if shiboken_is_valid(self.calibrator):
             self.calibrator.hide()
             self.calibrator.close()

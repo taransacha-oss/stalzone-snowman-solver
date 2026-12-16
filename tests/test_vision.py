@@ -16,6 +16,19 @@ from solver.models import BoardState, Rarity
 from vision.capture import ScreenCapture
 from vision.cell_classifier import CellClassifier
 from vision.grid_detector import GridDetector, compute_cell_rects
+from vision.window_finder import (
+    GWL_EXSTYLE,
+    GWL_STYLE,
+    VALID_WINDOW_MODES,
+    WS_CAPTION,
+    WS_EX_TOPMOST,
+    WS_POPUP,
+    WS_THICKFRAME,
+    GameWindowInfo,
+    WindowFinder,
+    compute_relative_grid_offset,
+    translate_grid_calibration,
+)
 
 _SCREENSHOTS_ENV = os.environ.get("STALZONE_TEST_SCREENSHOTS_DIR", "").strip()
 UPLOAD_DIR = Path(_SCREENSHOTS_ENV) if _SCREENSHOTS_ENV else Path("__no_local_screenshots__")
@@ -422,6 +435,411 @@ class TestCellClassifierRobustness(unittest.TestCase):
             inf_clip = self.clf.classify_cell(hsv_crop, -int(cw * 0.35), 0, int(cw * 0.65), ch)
             self.assertTrue(inf_clip.observation.occluded)
             self.assertFalse(inf_clip.valid_lottery_cell)
+
+    def test_color_filters_night_light_and_contrast_real_100pct(self) -> None:
+        """±20% brightness/gamma/contrast, Night Light, and Freestyle cool preserve 60/60 accuracy."""
+        if not IMG_TURBOVIK.exists() or not IMG_SNOWMAN_FULL.exists():
+            self.skipTest("Uploaded screenshots not present")
+
+        for path, gt in ((IMG_TURBOVIK, GT_TURBOVIK), (IMG_SNOWMAN_FULL, GT_SNOWMAN_FULL)):
+            img = cv2.imread(str(path))
+            cal = self.det.detect_grid(img)
+            self.assertIsNotNone(cal)
+            rects = compute_cell_rects(cal)
+
+            variants: list[tuple[str, np.ndarray]] = []
+            for g in (0.75, 1.25):
+                lut = np.array([((i / 255.0) ** (1.0 / g)) * 255 for i in range(256)], dtype=np.uint8)
+                variants.append((f"gamma={g}", cv2.LUT(img, lut)))
+            for mult in (0.80, 1.20):
+                variants.append((f"mult={mult}", np.clip(img.astype(np.float32) * mult, 0, 255).astype(np.uint8)))
+            for delta in (-25, 30):
+                variants.append((f"bright={delta}", np.clip(img.astype(np.int16) + delta, 0, 255).astype(np.uint8)))
+            for alpha in (0.80, 1.20):
+                variants.append(
+                    (
+                        f"contrast={alpha}",
+                        np.clip((img.astype(np.float32) - 128.0) * alpha + 128.0, 0, 255).astype(np.uint8),
+                    )
+                )
+            nl30 = img.astype(np.float32)
+            nl30[:, :, 0] *= 0.78
+            nl30[:, :, 1] *= 0.93
+            variants.append(("night_light_30", np.clip(nl30, 0, 255).astype(np.uint8)))
+
+            cool = img.astype(np.float32)
+            cool[:, :, 2] *= 0.88
+            cool[:, :, 0] *= 1.08
+            variants.append(("freestyle_cool", np.clip(cool, 0, 255).astype(np.uint8)))
+
+            for label, v_img in variants:
+                infos, valid = self.clf.classify_board(v_img, rects)
+                self.assertEqual(valid, 30, f"{path.name} {label} valid={valid}")
+                for r in range(5):
+                    for c in range(6):
+                        self.assertEqual(
+                            _obs_to_code(infos[r * 6 + c].observation),
+                            gt[r][c],
+                            f"{path.name} {label} mismatch at ({r+1},{c+1})",
+                        )
+
+
+def _render_synthetic_lottery_board(
+    canvas_w: int = 1280,
+    canvas_h: int = 800,
+    grid_x: int = 320,
+    grid_y: int = 130,
+    pitch: int = 104,
+) -> tuple[np.ndarray, GridCalibration, list[list[str]]]:
+    """Render a realistic synthetic 5x6 Snowman Lottery board (runs in CI without local images)."""
+    canvas = np.full((canvas_h, canvas_w, 3), (38, 30, 24), dtype=np.uint8)
+    gap = int(round(pitch * 0.097))
+    cell_sz = pitch - gap
+    gt = [
+        [".", "G/R", ".", "G/Y", "Y/Y", "."],
+        ["Y/R", "R/Y", "G/G", "R/R", ".", "G/R"],
+        [".", "G/G", "R/G", ".", "G/Y", "."],
+        ["G/Y", ".", "Y/R", "G/R", "R/Y", "G/G"],
+        [".", "G/G", ".", "G/Y", "Y/Y", "."],
+    ]
+    # BGR colors calibrated to real STALCRAFT lottery palette
+    bg_bgr = {
+        ".": (92, 46, 36),
+        "G": (64, 61, 60),
+        "R": (48, 42, 86),
+        "Y": (36, 76, 102),
+    }
+    bd_bgr = {
+        "G": (182, 178, 174),
+        "R": (88, 76, 215),
+        "Y": (48, 172, 232),
+    }
+    bezel_blue = (188, 104, 74)
+
+    for r in range(5):
+        for c in range(6):
+            x0 = grid_x + c * pitch
+            y0 = grid_y + r * pitch
+            x1 = x0 + cell_sz
+            y1 = y0 + cell_sz
+            code = gt[r][c]
+            bg_k = "." if code == "." else code[0]
+            cv2.rectangle(canvas, (x0, y0), (x1, y1), bg_bgr[bg_k], -1)
+            # Subtle realistic bottom glow
+            for dy in range(cell_sz // 2, cell_sz):
+                frac = (dy - cell_sz // 2) / max(1.0, float(cell_sz // 2))
+                row_c = np.clip(np.array(bg_bgr[bg_k], dtype=np.float32) + frac * 18.0, 0, 255).astype(np.uint8)
+                canvas[y0 + dy, x0 + 2 : x1 - 1] = row_c
+            if code == ".":
+                cv2.rectangle(canvas, (x0, y0), (x1, y1), bezel_blue, 2)
+            else:
+                bcol = bd_bgr[code[2]]
+                # Draw dashed border along all 4 sides
+                dash = 10
+                for px in range(x0, x1, dash * 2):
+                    cv2.line(canvas, (px, y0), (min(x1, px + dash), y0), bcol, 2)
+                    cv2.line(canvas, (px, y1), (min(x1, px + dash), y1), bcol, 2)
+                for py in range(y0, y1, dash * 2):
+                    cv2.line(canvas, (x0, py), (x0, min(y1, py + dash)), bcol, 2)
+                    cv2.line(canvas, (x1, py), (x1, min(y1, py + dash)), bcol, 2)
+
+    cal = GridCalibration(
+        x=grid_x,
+        y=grid_y,
+        w=5 * pitch + cell_sz,
+        h=4 * pitch + cell_sz,
+        gap_x_ratio=gap / float(pitch),
+        gap_y_ratio=gap / float(pitch),
+    )
+    return canvas, cal, gt
+
+
+class TestSyntheticRobustnessAndROI(unittest.TestCase):
+    def setUp(self) -> None:
+        self.clf = CellClassifier()
+        self.det = GridDetector(self.clf)
+
+    def test_synthetic_gamma_contrast_night_light_and_roi_detection(self) -> None:
+        """CI-safe test verifying ROI detection, screen_offset translation, and color filter robustness."""
+        canvas, expected_cal, gt = _render_synthetic_lottery_board(
+            canvas_w=1440, canvas_h=900, grid_x=420, grid_y=160, pitch=100
+        )
+        # Add distracting bright boxes outside the game window ROI
+        for y in range(20, 860, 40):
+            cv2.rectangle(canvas, (10, y), (300, y + 26), (210, 210, 210), 2)
+
+        # 1. ROI detection with non-zero virtual screen offset (e.g., secondary monitor at x=1920)
+        screen_off = (1920, 100)
+        roi_screen = (1920 + 360, 100 + 110, 760, 620)
+        cal_roi = self.det.detect_grid(canvas, screen_offset=screen_off, roi_rect=roi_screen)
+        self.assertIsNotNone(cal_roi)
+        self.assertAlmostEqual(cal_roi.x, expected_cal.x + screen_off[0], delta=4)
+        self.assertAlmostEqual(cal_roi.y, expected_cal.y + screen_off[1], delta=4)
+        self.assertAlmostEqual(cal_roi.w, expected_cal.w, delta=6)
+        self.assertAlmostEqual(cal_roi.h, expected_cal.h, delta=6)
+
+        # Convert back to image-local coordinates and classify all 30 cells
+        cal_local = GridCalibration(
+            x=cal_roi.x - screen_off[0],
+            y=cal_roi.y - screen_off[1],
+            w=cal_roi.w,
+            h=cal_roi.h,
+            gap_x_ratio=cal_roi.gap_x_ratio,
+            gap_y_ratio=cal_roi.gap_y_ratio,
+        )
+        infos, valid = self.clf.classify_board(canvas, compute_cell_rects(cal_local))
+        self.assertEqual(valid, 30)
+        for r in range(5):
+            for c in range(6):
+                self.assertEqual(_obs_to_code(infos[r * 6 + c].observation), gt[r][c])
+
+        # 2. ROI missing the board or too tiny returns None cleanly
+        self.assertIsNone(self.det.detect_grid(canvas, screen_offset=(0, 0), roi_rect=(0, 0, 320, 800)))
+        self.assertIsNone(self.det.detect_grid(canvas, screen_offset=(0, 0), roi_rect=(400, 150, 100, 100)))
+
+        # 3. Full-screen detection (roi_rect=None) still works identically
+        cal_full = self.det.detect_grid(canvas, roi_rect=None)
+        self.assertIsNotNone(cal_full)
+        self.assertAlmostEqual(cal_full.x, expected_cal.x, delta=4)
+        self.assertAlmostEqual(cal_full.y, expected_cal.y, delta=4)
+
+        # 4. Synthetic board under gamma/brightness/contrast/Night Light/Freestyle filters -> 30/30
+        rects = compute_cell_rects(cal_local)
+        filter_imgs: list[tuple[str, np.ndarray]] = []
+        for g in (0.80, 1.20):
+            lut = np.array([((i / 255.0) ** (1.0 / g)) * 255 for i in range(256)], dtype=np.uint8)
+            filter_imgs.append((f"gamma={g}", cv2.LUT(canvas, lut)))
+        for delta in (-20, 20):
+            filter_imgs.append((f"bright={delta}", np.clip(canvas.astype(np.int16) + delta, 0, 255).astype(np.uint8)))
+        for alpha in (0.80, 1.20):
+            filter_imgs.append(
+                (f"contrast={alpha}", np.clip((canvas.astype(np.float32) - 128.0) * alpha + 128.0, 0, 255).astype(np.uint8))
+            )
+        nl = canvas.astype(np.float32)
+        nl[:, :, 0] *= 0.78
+        nl[:, :, 1] *= 0.93
+        filter_imgs.append(("night_light", np.clip(nl, 0, 255).astype(np.uint8)))
+        cool = canvas.astype(np.float32)
+        cool[:, :, 2] *= 0.88
+        cool[:, :, 0] *= 1.08
+        filter_imgs.append(("freestyle_cool", np.clip(cool, 0, 255).astype(np.uint8)))
+
+        for label, vimg in filter_imgs:
+            finfos, fvalid = self.clf.classify_board(vimg, rects)
+            self.assertEqual(fvalid, 30, f"Synthetic {label} valid={fvalid}")
+            for r in range(5):
+                for c in range(6):
+                    self.assertEqual(
+                        _obs_to_code(finfos[r * 6 + c].observation),
+                        gt[r][c],
+                        f"Synthetic {label} mismatch at ({r+1},{c+1})",
+                    )
+
+
+class _FakeUser32:
+    """Minimal passive user32 stub for deterministic WindowFinder unit tests."""
+
+    def __init__(self, windows: list[dict], monitor_rect: tuple[int, int, int, int] = (0, 0, 1920, 1080)) -> None:
+        self._windows = {w["hwnd"]: w for w in windows}
+        self._order = [w["hwnd"] for w in windows]
+        self._mon = monitor_rect
+
+    def EnumWindows(self, cb, lparam):  # noqa: N802
+        for hwnd in self._order:
+            if not cb(hwnd, lparam):
+                break
+        return 1
+
+    def IsWindowVisible(self, hwnd):  # noqa: N802
+        return 1 if self._windows[hwnd].get("visible", True) else 0
+
+    def IsIconic(self, hwnd):  # noqa: N802
+        return 1 if self._windows[hwnd].get("minimized", False) else 0
+
+    def GetWindowTextLengthW(self, hwnd):  # noqa: N802
+        return len(self._windows[hwnd].get("title", ""))
+
+    def GetWindowTextW(self, hwnd, buf, max_len):  # noqa: N802
+        title = self._windows[hwnd].get("title", "")[: max(0, max_len - 1)]
+        buf.value = title
+        return len(title)
+
+    def GetClientRect(self, hwnd, rect_ptr):  # noqa: N802
+        _, _, w, h = self._windows[hwnd].get("client_rect", (0, 0, 0, 0))
+        rect = rect_ptr._obj
+        rect.left = 0
+        rect.top = 0
+        rect.right = w
+        rect.bottom = h
+        return 1
+
+    def ClientToScreen(self, hwnd, pt_ptr):  # noqa: N802
+        x, y, _, _ = self._windows[hwnd].get("client_rect", (0, 0, 0, 0))
+        pt = pt_ptr._obj
+        pt.x = x
+        pt.y = y
+        return 1
+
+    def GetWindowRect(self, hwnd, rect_ptr):  # noqa: N802
+        wx, wy, ww, wh = self._windows[hwnd].get(
+            "window_rect", self._windows[hwnd].get("client_rect", (0, 0, 0, 0))
+        )
+        rect = rect_ptr._obj
+        rect.left = wx
+        rect.top = wy
+        rect.right = wx + ww
+        rect.bottom = wy + wh
+        return 1
+
+    def GetWindowLongW(self, hwnd, idx):  # noqa: N802
+        if idx == GWL_STYLE:
+            return self._windows[hwnd].get("style", WS_CAPTION | WS_THICKFRAME)
+        if idx == GWL_EXSTYLE:
+            return self._windows[hwnd].get("ex_style", 0)
+        return 0
+
+    def MonitorFromWindow(self, _hwnd, _flags):  # noqa: N802
+        return 1
+
+    def GetMonitorInfoW(self, _hmon, mi_ptr):  # noqa: N802
+        mx, my, mw, mh = self._mon
+        mi = mi_ptr._obj
+        mi.rcMonitor.left = mx
+        mi.rcMonitor.top = my
+        mi.rcMonitor.right = mx + mw
+        mi.rcMonitor.bottom = my + mh
+        return 1
+
+    def GetSystemMetrics(self, idx):  # noqa: N802
+        return self._mon[2] if idx == 0 else self._mon[3]
+
+
+class TestWindowFinder(unittest.TestCase):
+    def test_ignores_own_windows_and_browsers_and_classifies_modes(self) -> None:
+        fake = _FakeUser32(
+            [
+                {
+                    "hwnd": 101,
+                    "title": "Stalzone Snowman Solver v1.1.0 — Панель управления",
+                    "client_rect": (100, 100, 1100, 760),
+                    "style": WS_CAPTION,
+                },
+                {
+                    "hwnd": 102,
+                    "title": "Карта Зоны — STALZONE",
+                    "client_rect": (200, 100, 900, 700),
+                    "style": WS_POPUP,
+                },
+                {
+                    "hwnd": 103,
+                    "title": "STALZONE Wiki — Google Chrome",
+                    "client_rect": (0, 0, 1920, 1040),
+                    "style": WS_CAPTION,
+                },
+                {
+                    "hwnd": 104,
+                    "title": "STALZONE",
+                    "client_rect": (0, 0, 1920, 1080),
+                    "window_rect": (0, 0, 1920, 1080),
+                    "style": WS_POPUP,
+                    "ex_style": 0,
+                },
+            ]
+        )
+        wf = WindowFinder(user32_dll=fake)
+        info = wf.find_game_window()
+        self.assertIsNotNone(info)
+        self.assertEqual(info.hwnd, 104)
+        self.assertEqual(info.title, "STALZONE")
+        self.assertEqual(info.client_rect, (0, 0, 1920, 1080))
+        self.assertFalse(info.is_minimized)
+        self.assertEqual(info.window_mode, "borderless")
+        self.assertTrue(info.has_valid_client_area)
+
+        # Fullscreen suspect (topmost popup covering entire monitor)
+        fake_fs = _FakeUser32(
+            [
+                {
+                    "hwnd": 201,
+                    "title": "STALCRAFT: X",
+                    "client_rect": (0, 0, 1920, 1080),
+                    "window_rect": (0, 0, 1920, 1080),
+                    "style": WS_POPUP,
+                    "ex_style": WS_EX_TOPMOST,
+                }
+            ]
+        )
+        info_fs = WindowFinder(user32_dll=fake_fs).find_game_window()
+        self.assertIsNotNone(info_fs)
+        self.assertEqual(info_fs.window_mode, "fullscreen_suspect")
+
+        # Windowed & minimized detection
+        fake_win = _FakeUser32(
+            [
+                {
+                    "hwnd": 301,
+                    "title": "STALZONE",
+                    "client_rect": (120, 80, 1280, 720),
+                    "window_rect": (112, 50, 1296, 758),
+                    "style": WS_CAPTION | WS_THICKFRAME,
+                    "minimized": False,
+                }
+            ]
+        )
+        info_win = WindowFinder(user32_dll=fake_win).find_game_window()
+        self.assertIsNotNone(info_win)
+        self.assertEqual(info_win.window_mode, "windowed")
+
+        fake_min = _FakeUser32(
+            [
+                {
+                    "hwnd": 302,
+                    "title": "STALZONE",
+                    "client_rect": (120, 80, 1280, 720),
+                    "style": WS_CAPTION,
+                    "minimized": True,
+                }
+            ]
+        )
+        info_min = WindowFinder(user32_dll=fake_min).find_game_window()
+        self.assertIsNotNone(info_min)
+        self.assertTrue(info_min.is_minimized)
+        self.assertEqual(info_min.client_rect, (0, 0, 0, 0))
+        self.assertFalse(info_min.has_valid_client_area)
+
+        # Returns None when only our own solver window exists
+        fake_only_self = _FakeUser32(
+            [{"hwnd": 401, "title": "Stalzone Snowman Solver", "client_rect": (0, 0, 800, 600)}]
+        )
+        self.assertIsNone(WindowFinder(user32_dll=fake_only_self).find_game_window())
+
+    def test_relative_offset_and_window_move_translation(self) -> None:
+        cal = GridCalibration(x=440, y=180, w=720, h=580, gap_x_ratio=0.097, gap_y_ratio=0.097)
+        client1 = (120, 80, 1280, 720)
+        self.assertTrue(WindowFinder.is_calibration_in_client(cal, client1))
+        rel = compute_relative_grid_offset(cal, client1)
+        self.assertEqual(rel, (320, 100))
+
+        # Window moved to (400, 200) without resizing
+        client2 = (400, 200, 1280, 720)
+        moved = translate_grid_calibration(cal, rel, client2)
+        self.assertEqual((moved.x, moved.y, moved.w, moved.h), (720, 300, 720, 580))
+
+        # Window moved AND resized 1.5x
+        client3 = (100, 50, 1920, 1080)
+        scaled = translate_grid_calibration(cal, rel, client3, prev_client_size=(1280, 720))
+        self.assertEqual((scaled.x, scaled.y, scaled.w, scaled.h), (580, 200, 1080, 870))
+
+    def test_desktop_smoke_passive_query(self) -> None:
+        """Smoke-test real Win32 EnumWindows on desktop: never raises, valid schema."""
+        wf = WindowFinder()
+        res = wf.find_game_window()
+        if res is not None:
+            self.assertIsInstance(res, GameWindowInfo)
+            self.assertIn(res.window_mode, VALID_WINDOW_MODES)
+            self.assertEqual(len(res.client_rect), 4)
+            self.assertNotIn("snowman solver", res.title.lower())
+            self.assertNotIn("карта зоны", res.title.lower())
 
 
 if __name__ == "__main__":

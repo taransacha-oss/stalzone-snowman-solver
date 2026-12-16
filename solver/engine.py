@@ -68,8 +68,33 @@ def _build_tables() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.
 
 ALL_HYPOTHESES, CELL_BITS, ADJ_MASKS, OUTCOME_TABLE, IS_YELLOW_TABLE = _build_tables()
 ALL_INDICES = np.arange(len(ALL_HYPOTHESES), dtype=np.int32)
+# Exact integer counts up to 2^24 >> 27,405; enables ~0.17ms BLAS marginal probs on large belief sets
+_IS_YELLOW_F32 = np.ascontiguousarray(IS_YELLOW_TABLE, dtype=np.float32)
 
 _LB_MAX_M = 48
+_CV_MAX_M = 2048
+_DEFAULT_VALUE_WEIGHTS: tuple[float, float, float] = (0.62, 0.14, 0.35)
+
+
+def _build_cv_tables(value_weights: tuple[float, float, float]) -> list[np.ndarray]:
+    """Build lookup tables `cv[k][cnt] = cnt * V_hat(cnt, k)` for O(1) vectorized 1-ply scoring."""
+    w_log, w_klog, w_const = value_weights
+    cnts = np.arange(_CV_MAX_M + 1, dtype=np.float64)
+    safe_cnts = np.maximum(cnts, 1.0)
+    log2_cnts = np.log2(safe_cnts)
+    tables: list[np.ndarray] = [np.zeros(_CV_MAX_M + 1, dtype=np.float64)]
+    for k in range(1, NUM_LEGENDARIES + 1):
+        v = float(k) + w_log * log2_cnts + w_klog * (k * log2_cnts * 0.1) + w_const
+        cv = cnts * v
+        cv[0] = 0.0
+        cv[1] = float(k)
+        if k == 1:
+            cv[2] = 3.0  # 2 * 1.5
+        tables.append(cv)
+    return tables
+
+
+_DEFAULT_CV_TABLES = _build_cv_tables(_DEFAULT_VALUE_WEIGHTS)
 
 
 def _build_lower_bound_tables() -> tuple[list[list[float]], list[list[list[float]]]]:
@@ -323,11 +348,16 @@ class SnowmanSolver:
     """Optimal Bayesian + Lookahead solver for the 5x6 Snowman Lottery."""
 
     EXACT_LIMIT_K1 = 30    # Exact Bellman DP when 1 legendary remains (|S| <= 30 always!)
-    EXACT_LIMIT_K2 = 24    # Exact Bellman DP threshold when k_rem == 2
-    EXACT_LIMIT_K3 = 16    # Exact Bellman DP threshold when k_rem >= 3
+    EXACT_LIMIT_K2 = 38    # Exact Bellman DP threshold when k_rem == 2
+    EXACT_LIMIT_K3 = 22    # Exact Bellman DP threshold when k_rem >= 3
     EXACT_WEIGHTED_LIMIT = 24  # Exact weighted Bellman DP threshold under empirical prior
     EXACT_NODE_BUDGET = 3500
+    EXACT_LARGE_M_BUDGET = 450  # Tighter budget for extended 25..38 exact states so hard nodes bail fast
     PLY2_TOP_K = 7         # Candidate width at ply 1 when evaluating 2-ply lookahead
+    USE_3PLY_SELECTIVE = True
+    PLY3_MAX_HYPS = 600    # Enable selective 3-ply for EXACT_LIMIT < |S| <= PLY3_MAX_HYPS
+    PLY3_TOP_K = 4         # Top ply-1 candidates refined with selective 3-ply lookahead
+    PLY3_PLY2_K = 3        # Top ply-2 candidates expanded per ply-1 branch
 
     def __init__(
         self,
@@ -338,7 +368,13 @@ class SnowmanSolver:
     ) -> None:
         # Fast O(1) calibrated value function:
         # V_hat(m, k_rem) = k_rem + w_log * log2(m) + w_klog * (k_rem * log2(m) * 0.1) + w_const * (m > 1)
-        self.value_weights = value_weights or (0.62, 0.14, 0.35)
+        self.value_weights = value_weights or _DEFAULT_VALUE_WEIGHTS
+        self._cv_tables_weights = self.value_weights
+        self._cv_tables = (
+            _DEFAULT_CV_TABLES
+            if self.value_weights == _DEFAULT_VALUE_WEIGHTS
+            else _build_cv_tables(self.value_weights)
+        )
         self.use_opening_book = use_opening_book
         self.opening_book: dict[str, dict[str, Any]] = {}
         self._opening_book_version: int = 0
@@ -403,7 +439,17 @@ class SnowmanSolver:
                     ec_f = float(ec)
                     if not math.isfinite(ec_f) or ec_f <= 0.0:
                         continue
-                    cleaned[key] = {"best_move": bm, "expected_clicks": ec_f}
+                    item: dict[str, Any] = {"best_move": bm, "expected_clicks": ec_f}
+                    ru = entry.get("runner_up")
+                    if (
+                        not isinstance(ru, bool)
+                        and isinstance(ru, int)
+                        and 0 <= ru < NUM_CELLS
+                        and ru != bm
+                        and ru not in opened_indices
+                    ):
+                        item["runner_up"] = ru
+                    cleaned[key] = item
                     if len(opened_indices) > max_depth:
                         max_depth = len(opened_indices)
         except Exception:
@@ -417,15 +463,28 @@ class SnowmanSolver:
 
     def filter_hypotheses(self, board: BoardState) -> np.ndarray:
         """Return indices into ALL_HYPOTHESES consistent with all opened cells."""
-        mask = np.ones(len(ALL_HYPOTHESES), dtype=bool)
+        active: np.ndarray | None = None
         for idx, obs in enumerate(board.cells):
             if not obs.opened:
                 continue
             expected_outcome = (2 if obs.bg == Rarity.YELLOW else 0) | (
                 1 if obs.border == Rarity.YELLOW else 0
             )
-            mask &= OUTCOME_TABLE[idx] == expected_outcome
-        return np.flatnonzero(mask).astype(np.int32)
+            if active is None:
+                active = np.flatnonzero(OUTCOME_TABLE[idx] == expected_outcome).astype(np.int32)
+            else:
+                active = active[OUTCOME_TABLE[idx, active] == expected_outcome]
+            if len(active) == 0:
+                return active
+        if active is None:
+            return ALL_INDICES.copy()
+        return active
+
+    def _get_cv_tables(self) -> list[np.ndarray]:
+        if self._cv_tables_weights != self.value_weights:
+            self._cv_tables = _build_cv_tables(self.value_weights)
+            self._cv_tables_weights = self.value_weights
+        return self._cv_tables
 
     def _fast_leaf_value(self, m: int, k_rem: int) -> float:
         """O(1) calibrated value function V_hat(m, k_rem)."""
@@ -611,7 +670,9 @@ class SnowmanSolver:
             return alpha, True
 
         iter_cells = forced if forced else avail_cells
-        w_log, w_klog, w_const = self.value_weights
+        cv_tables = self._get_cv_tables()
+        cv_k = cv_tables[k_rem]
+        cv_km1 = cv_tables[k_rem - 1]
         scored_cands: list[tuple[float, int, int, int, int, int]] = []
         seen_parts: set[tuple[int, int, int, int]] = set()
 
@@ -640,22 +701,7 @@ class SnowmanSolver:
             c1 = s1.bit_count()
             c2 = s2.bit_count()
             c3 = s3.bit_count()
-            est = 1.0
-            for cnt, dk in ((c0, 0), (c1, 0), (c2, 1), (c3, 1)):
-                if cnt == 0:
-                    continue
-                nk = k_rem - dk
-                if nk <= 0:
-                    continue
-                if cnt == 1:
-                    est += (cnt * inv_m) * float(nk)
-                elif nk == 1 and cnt == 2:
-                    est += (cnt * inv_m) * 1.5
-                else:
-                    lg = math.log2(cnt)
-                    est += (cnt * inv_m) * (
-                        float(nk) + w_log * lg + w_klog * (nk * lg * 0.1) + w_const
-                    )
+            est = 1.0 + (float(cv_k[c0]) + float(cv_k[c1]) + float(cv_km1[c2]) + float(cv_km1[c3])) * inv_m
             scored_cands.append((est, c, s0, s1, s2, s3))
 
         if not scored_cands:
@@ -758,7 +804,12 @@ class SnowmanSolver:
         quick = self._quick_score_local(local_out, candidates, k_rem)
         memo: dict[tuple[int, int], float] = {}
         lb_memo: dict[tuple[int, int], float] = {}
-        budget = [self.EXACT_NODE_BUDGET]
+        root_budget = (
+            min(self.EXACT_NODE_BUDGET, self.EXACT_LARGE_M_BUDGET)
+            if m > 24
+            else self.EXACT_NODE_BUDGET
+        )
+        budget = [root_budget]
 
         exact_scored: list[tuple[float, int, float]] = []
         pruned_scored: list[tuple[float, int, float]] = []
@@ -969,12 +1020,216 @@ class SnowmanSolver:
                 tail.append((max(val, floor_unrefined), c, ent))
         return refined + tail
 
-    def _lookup_opening_book(
+    @staticmethod
+    def _quick_leaf_vals_vec(
+        sub: np.ndarray,
+        k_rem: int,
+        cv_tables: list[np.ndarray],
+    ) -> np.ndarray:
+        """Vectorized 1-ply expected clicks for every row in `sub` (shape K x m, m <= _CV_MAX_M)."""
+        m = sub.shape[1]
+        c0 = np.count_nonzero(sub == 0, axis=1)
+        c1 = np.count_nonzero(sub == 1, axis=1)
+        c2 = np.count_nonzero(sub == 2, axis=1)
+        c3 = m - c0 - c1 - c2
+        cv_k = cv_tables[k_rem]
+        cv_km1 = cv_tables[k_rem - 1]
+        return 1.0 + (cv_k[c0] + cv_k[c1] + cv_km1[c2] + cv_km1[c3]) * (1.0 / m)
+
+    def _evaluate_3ply_selective(
+        self,
+        local_out: np.ndarray,
+        candidates: list[int],
+        opened_mask: int,
+        k_rem: int,
+    ) -> list[tuple[float, int, float]]:
+        """Selective 3-ply Expectimax over top-4 candidates for midgame states (|S| <= PLY3_MAX_HYPS).
+
+        Evaluates the top `PLY3_TOP_K` ply-1 moves by expanding each outcome through top
+        `PLY3_PLY2_K` ply-2 moves into vectorized ply-3 leaves, seamlessly transitioning into
+        exact bitmask Bellman DP on compact endgame children.
+        """
+        m = local_out.shape[1]
+        inv_m = 1.0 / m
+        cv_tables = self._get_cv_tables()
+
+        ply1_quick = self._quick_score_local(local_out, candidates, k_rem)
+        top_cands = ply1_quick[: self.PLY3_TOP_K]
+
+        unopened_all = [c for c in range(NUM_CELLS) if ((opened_mask >> c) & 1) == 0]
+        unopened_out = local_out[unopened_all]
+        unopened_pos = {u: idx for idx, u in enumerate(unopened_all)}
+        num_u = len(unopened_all)
+
+        exact_cache: dict[tuple[bytes, int], float] = {}
+        ply2_cache: dict[tuple[bytes, int], float] = {}
+
+        refined: list[tuple[float, int, float]] = []
+        for _, c1, entropy in top_cands:
+            c1_pos = unopened_pos.get(c1, -1)
+            out1 = unopened_out[c1_pos] if c1_pos >= 0 else local_out[c1]
+            keep1 = [i for i in range(num_u) if i != c1_pos]
+            u1_rows = unopened_out[keep1]
+            unopened1 = [unopened_all[i] for i in keep1]
+            n_k1_rows = len(keep1)
+            exp1 = 0.0
+
+            for code1 in (0, 1, 2, 3):
+                sub1_idx = np.flatnonzero(out1 == code1)
+                cnt1 = len(sub1_idx)
+                if cnt1 == 0:
+                    continue
+                p1 = cnt1 * inv_m
+                nk1 = k_rem - (1 if code1 >= 2 else 0)
+                if nk1 <= 0:
+                    continue
+                if cnt1 == 1:
+                    exp1 += p1 * float(nk1)
+                    continue
+                if nk1 == 1 and cnt1 == 2:
+                    exp1 += p1 * 1.5
+                    continue
+
+                # Seamless exact endgame switch for compact depth-1 children
+                exact_cap = 12 if nk1 == 1 else 10
+                if cnt1 <= min(exact_cap, self._exact_limit_for(nk1)):
+                    ckey = (sub1_idx.tobytes(), nk1)
+                    cached_ex = exact_cache.get(ckey)
+                    if cached_ex is not None:
+                        exp1 += p1 * cached_ex
+                        continue
+                    sub_local = local_out[:, sub1_idx]
+                    full_s, sub_buckets = self._build_bitmask_buckets(sub_local, unopened1)
+                    val, ok = self._exact_bellman_bits(
+                        full_s, nk1, unopened1, sub_buckets, {}, {}, [140]
+                    )
+                    if ok:
+                        exact_cache[ckey] = val
+                        exp1 += p1 * val
+                        continue
+
+                p2_key = (sub1_idx.tobytes(), nk1)
+                cached_p2 = ply2_cache.get(p2_key)
+                if cached_p2 is not None:
+                    exp1 += p1 * cached_p2
+                    continue
+
+                # Ply 2: rank informative candidates in sub1 and expand top PLY3_PLY2_K
+                sub1_u = u1_rows[:, sub1_idx]
+                mins1 = sub1_u.min(axis=1)
+                forced1_pos = [i for i in range(n_k1_rows) if int(mins1[i]) >= 2]
+                if len(forced1_pos) >= nk1:
+                    child1_val = float(nk1)
+                    ply2_cache[p2_key] = child1_val
+                    exp1 += p1 * child1_val
+                    continue
+
+                if forced1_pos:
+                    cand2_pos = forced1_pos
+                else:
+                    maxs1 = sub1_u.max(axis=1)
+                    cand2_pos = [i for i in range(n_k1_rows) if int(mins1[i]) != int(maxs1[i])]
+                    if not cand2_pos:
+                        cand2_pos = [0]
+
+                if cnt1 <= _CV_MAX_M:
+                    q2_vals = self._quick_leaf_vals_vec(sub1_u[cand2_pos], nk1, cv_tables)
+                    if len(cand2_pos) <= self.PLY3_PLY2_K:
+                        top2_pos = cand2_pos
+                    else:
+                        part = np.argpartition(q2_vals, self.PLY3_PLY2_K)[: self.PLY3_PLY2_K]
+                        top2_pos = [cand2_pos[int(i)] for i in part]
+                else:
+                    c2_list = [unopened1[i] for i in cand2_pos]
+                    q2 = self._quick_score_local(local_out, c2_list, nk1, sub_out=sub1_u[cand2_pos])
+                    u1_to_pos = {u: idx for idx, u in enumerate(unopened1)}
+                    top2_pos = [u1_to_pos[c] for _, c, _ in q2[: self.PLY3_PLY2_K]]
+
+                best_v2 = 1e9
+                inv_cnt1 = 1.0 / cnt1
+                for p2_local in top2_pos:
+                    out2 = sub1_u[p2_local]
+                    branches2: list[tuple[int, int, np.ndarray]] = []
+                    rem_lb2 = 0.0
+                    for code2 in (0, 1, 2, 3):
+                        rel2 = np.flatnonzero(out2 == code2)
+                        cnt2 = len(rel2)
+                        if cnt2 == 0:
+                            continue
+                        nk2 = nk1 - (1 if code2 >= 2 else 0)
+                        if nk2 <= 0:
+                            continue
+                        branches2.append((cnt2, nk2, rel2))
+                        rem_lb2 += (cnt2 * inv_cnt1) * float(nk2)
+                    if 1.0 + rem_lb2 >= best_v2 - 1e-9:
+                        continue
+                    # Largest probability branches first for earliest admissible alpha-beta cutoffs
+                    branches2.sort(key=lambda b: -b[0])
+                    exp2 = 0.0
+                    pruned2 = False
+                    for cnt2, nk2, rel2 in branches2:
+                        p2 = cnt2 * inv_cnt1
+                        rem_lb2 -= p2 * float(nk2)
+                        if cnt2 == 1:
+                            exp2 += p2 * float(nk2)
+                        elif nk2 == 1 and cnt2 == 2:
+                            exp2 += p2 * 1.5
+                        else:
+                            sub2_u = sub1_u[:, rel2]
+                            if cnt2 <= _CV_MAX_M:
+                                cnt_0 = np.count_nonzero(sub2_u == 0, axis=1)
+                                cnt_1 = np.count_nonzero(sub2_u == 1, axis=1)
+                                cnt_2 = np.count_nonzero(sub2_u == 2, axis=1)
+                                cnt_3 = cnt2 - cnt_0 - cnt_1 - cnt_2
+                                is_forced = (cnt_0 + cnt_1) == 0
+                                is_forced[p2_local] = False
+                                if int(np.count_nonzero(is_forced)) >= nk2:
+                                    child2_val = float(nk2)
+                                else:
+                                    cv_k = cv_tables[nk2]
+                                    cv_km1 = cv_tables[nk2 - 1]
+                                    vals3 = 1.0 + (
+                                        cv_k[cnt_0] + cv_k[cnt_1] + cv_km1[cnt_2] + cv_km1[cnt_3]
+                                    ) * (1.0 / cnt2)
+                                    vals3[p2_local] = 1e9
+                                    child2_val = float(vals3.min())
+                            else:
+                                row_mask = np.ones(n_k1_rows, dtype=bool)
+                                row_mask[p2_local] = False
+                                sub3 = sub2_u[row_mask]
+                                c3_list = [i for i in range(sub3.shape[0])]
+                                child2_val = self._quick_score_local(
+                                    local_out, c3_list, nk2, sub_out=sub3
+                                )[0][0]
+                            exp2 += p2 * child2_val
+                        if 1.0 + exp2 + rem_lb2 >= best_v2 - 1e-9:
+                            pruned2 = True
+                            break
+                    if not pruned2:
+                        v2 = 1.0 + exp2
+                        if v2 < best_v2:
+                            best_v2 = v2
+
+                ply2_cache[p2_key] = best_v2
+                exp1 += p1 * best_v2
+
+            refined.append((1.0 + exp1, c1, entropy))
+
+        refined.sort(key=lambda t: (round(t[0], 6), -round(t[2], 6), t[1]))
+        refined_set = {c for _, c, _ in refined}
+        floor_unrefined = (refined[-1][0] + 0.01) if refined else 0.0
+        tail: list[tuple[float, int, float]] = []
+        for val, c, ent in ply1_quick:
+            if c not in refined_set:
+                tail.append((max(val, floor_unrefined), c, ent))
+        return refined + tail
+
+    def _lookup_opening_book_entry(
         self,
         board: BoardState,
         book_snapshot: tuple[bool, dict[str, dict[str, Any]], int] | None = None,
-    ) -> tuple[int, float] | None:
-        """Check opening book using 4-way dihedral board symmetry."""
+    ) -> tuple[int, float, int | None] | None:
+        """Check opening book using 4-way dihedral board symmetry, returning (move, exp, runner_up)."""
         if book_snapshot is None:
             with self._cache_lock:
                 use_book = self.use_opening_book
@@ -1015,8 +1270,25 @@ class SnowmanSolver:
             orig_move = perm[raw_move]
             if board.cells[orig_move].opened:
                 continue
-            return orig_move, exp_clicks
+            orig_ru: int | None = None
+            raw_ru = entry.get("runner_up")
+            if not isinstance(raw_ru, bool) and isinstance(raw_ru, int) and 0 <= raw_ru < NUM_CELLS:
+                cand_ru = perm[raw_ru]
+                if cand_ru != orig_move and not board.cells[cand_ru].opened:
+                    orig_ru = cand_ru
+            return orig_move, exp_clicks, orig_ru
         return None
+
+    def _lookup_opening_book(
+        self,
+        board: BoardState,
+        book_snapshot: tuple[bool, dict[str, dict[str, Any]], int] | None = None,
+    ) -> tuple[int, float] | None:
+        """Check opening book using 4-way dihedral board symmetry."""
+        hit = self._lookup_opening_book_entry(board, book_snapshot)
+        if hit is None:
+            return None
+        return hit[0], hit[1]
 
     def _weighted_leaf_value(self, sub_w: np.ndarray, k_rem: int) -> float:
         """Calibrated value estimate using Shannon entropy of posterior weights `sub_w`."""
@@ -1607,6 +1879,10 @@ class SnowmanSolver:
             self.EXACT_WEIGHTED_LIMIT,
             self.EXACT_NODE_BUDGET,
             self.PLY2_TOP_K,
+            self.USE_3PLY_SELECTIVE,
+            self.PLY3_MAX_HYPS,
+            self.PLY3_TOP_K,
+            self.PLY3_PLY2_K,
         )
 
     def _store_cache(
@@ -1643,6 +1919,62 @@ class SnowmanSolver:
 
         found = board.found_legendaries
         k_rem = max(0, NUM_LEGENDARIES - found)
+
+        opened_count = board.opened_count
+        book_hit_entry = (
+            self._lookup_opening_book_entry(board, (use_book, book, book_max_depth))
+            if prior_w is None
+            else None
+        )
+
+        # Ultra-fast Depth-0 opening book path (< 0.1ms): exact uniform prior without scanning 27,405 cols
+        if opened_count == 0 and prior_w is None and book_hit_entry is not None:
+            best_idx, exp_clicks, ru_idx = book_hit_entry
+            p_uniform = float(NUM_LEGENDARIES) / float(NUM_CELLS)
+            probs = [p_uniform] * NUM_CELLS
+            c_bins = np.bincount(OUTCOME_TABLE[best_idx], minlength=4)
+            inv_tot = 1.0 / float(len(ALL_HYPOTHESES))
+            best_ent = 0.0
+            for cnt_raw in c_bins:
+                cnt = int(cnt_raw)
+                if cnt > 0:
+                    p = cnt * inv_tot
+                    best_ent -= p * math.log2(p)
+            scored_list: list[tuple[float, int, float]] = [(exp_clicks, best_idx, best_ent)]
+            if ru_idx is not None and ru_idx != best_idx:
+                scored_list.append((exp_clicks + 0.01, ru_idx, best_ent))
+            for idx in range(NUM_CELLS):
+                if idx != best_idx and idx != ru_idx:
+                    scored_list.append((exp_clicks + 0.05, idx, 0.0))
+            ranked_moves = [
+                MoveCandidate(
+                    index=c_idx,
+                    row=idx_to_rc(c_idx)[0],
+                    col=idx_to_rc(c_idx)[1],
+                    prob_yellow=p_uniform,
+                    expected_remaining_clicks=exp_val,
+                    info_gain_bits=info_bits,
+                    is_probe=False,
+                    is_guaranteed=False,
+                )
+                for exp_val, c_idx, info_bits in scored_list
+            ]
+            res = SolverResult(
+                consistent=True,
+                num_hypotheses=len(ALL_HYPOTHESES),
+                found_legendaries=0,
+                remaining_legendaries=NUM_LEGENDARIES,
+                probs=probs,
+                best_move=ranked_moves[0],
+                runner_up=ranked_moves[1] if len(ranked_moves) > 1 else None,
+                ranked_moves=ranked_moves,
+                expected_remaining_clicks=exp_clicks,
+                solver_mode="opening_book",
+                solve_time_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+            if use_cache:
+                self._store_cache(cache_key, book_version, prior_version, res)
+            return res.copy()
 
         active = self.filter_hypotheses(board)
         m = len(active)
@@ -1681,46 +2013,110 @@ class SnowmanSolver:
                 self._store_cache(cache_key, book_version, prior_version, res)
             return res.copy()
 
-        local_out = OUTCOME_TABLE if m == len(ALL_HYPOTHESES) else OUTCOME_TABLE[:, active]
-        local_w: np.ndarray | None = None
-        if prior_w is not None:
-            w_sub = prior_w if m == len(ALL_HYPOTHESES) else prior_w[active]
-            w_sum = float(w_sub.sum())
-            if w_sum > 0.0:
-                local_w = w_sub / w_sum
-                raw_probs = (local_out >= 2).astype(np.float64) @ local_w
-            else:
-                raw_probs = (local_out >= 2).mean(axis=1)
-        else:
-            raw_probs = (local_out >= 2).mean(axis=1)
-        probs = [float(raw_probs[i]) for i in range(NUM_CELLS)]
-
         opened_mask = 0
         for idx, obs in enumerate(board.cells):
             if obs.opened:
                 opened_mask |= 1 << idx
 
-        candidates, forced = self._informative_from_local(local_out, opened_mask)
+        # Ultra-fast opening-book path for Depths 1..3 (< 1ms): compute exact marginals via BLAS
+        # without slicing the full (30, m) outcome table when m is large.
+        _book_resolved = False
+        if prior_w is None and book_hit_entry is not None and m > 2500:
+            mask_f32 = np.zeros(len(ALL_HYPOTHESES), dtype=np.float32)
+            mask_f32[active] = 1.0
+            raw_probs = (_IS_YELLOW_F32 @ mask_f32).astype(np.float64) * (1.0 / float(m))
+            probs = [float(raw_probs[i]) for i in range(NUM_CELLS)]
+            unopened_book = [c for c in range(NUM_CELLS) if ((opened_mask >> c) & 1) == 0]
+            forced_book = [c for c in unopened_book if raw_probs[c] >= 1.0 - 1e-9]
+            best_idx, exp_clicks, ru_idx = book_hit_entry
+            if not forced_book or (best_idx in forced_book and len(forced_book) < k_rem):
+                solver_mode = "opening_book"
+                eval_set = [best_idx] + ([ru_idx] if (ru_idx is not None and ru_idx != best_idx) else [])
+                mini_sub = OUTCOME_TABLE[eval_set][:, active]
+                mini_quick = self._quick_score_local(OUTCOME_TABLE, eval_set, k_rem, sub_out=mini_sub)
+                mini_map = {c: (val, ent) for val, c, ent in mini_quick}
+                best_q, best_ent = mini_map[best_idx]
+                scored_list = [(exp_clicks, best_idx, best_ent)]
+                seen_set = {best_idx}
+                ru_floor = exp_clicks + 0.02
+                if ru_idx is not None and ru_idx in mini_map:
+                    ru_q, ru_ent = mini_map[ru_idx]
+                    ru_val = exp_clicks + max(0.005, ru_q - best_q)
+                    scored_list.append((ru_val, ru_idx, ru_ent))
+                    seen_set.add(ru_idx)
+                    ru_floor = ru_val + 0.02
+                rest = [c for c in unopened_book if c not in seen_set]
+                rest.sort(key=lambda c: (-round(probs[c], 6), c))
+                for rank_i, c in enumerate(rest):
+                    scored_list.append((ru_floor + 0.001 * rank_i, c, 0.0))
+                _book_resolved = True
 
-        if local_w is not None:
-            if len(forced) >= k_rem:
-                solver_mode = "forced"
-                scored_list = [(float(k_rem), c, 0.0) for c in forced]
+        if not _book_resolved:
+            local_out = OUTCOME_TABLE if m == len(ALL_HYPOTHESES) else OUTCOME_TABLE[:, active]
+            local_w: np.ndarray | None = None
+            if prior_w is not None:
+                w_sub = prior_w if m == len(ALL_HYPOTHESES) else prior_w[active]
+                w_sum = float(w_sub.sum())
+                if w_sum > 0.0:
+                    local_w = w_sub / w_sum
+                    raw_probs = (local_out >= 2).astype(np.float64) @ local_w
+                else:
+                    raw_probs = (local_out >= 2).mean(axis=1)
             else:
-                local_neg_wlogw = -local_w * np.log2(np.maximum(local_w, 1e-300))
-                if m <= self.EXACT_WEIGHTED_LIMIT or k_rem == 1:
-                    exact_list, exact_ok = self._solve_exact_weighted_root(
-                        local_out,
-                        local_w,
-                        candidates,
-                        forced,
-                        opened_mask,
-                        k_rem,
-                        local_neg_wlogw=local_neg_wlogw,
-                    )
-                    if exact_ok:
-                        solver_mode = "adaptive_exact"
-                        scored_list = exact_list
+                raw_probs = (local_out >= 2).mean(axis=1)
+            probs = [float(raw_probs[i]) for i in range(NUM_CELLS)]
+
+            if local_w is None and book_hit_entry is not None:
+                unopened_book = [c for c in range(NUM_CELLS) if ((opened_mask >> c) & 1) == 0]
+                forced_book = [c for c in unopened_book if raw_probs[c] >= 1.0 - 1e-9]
+                best_idx, exp_clicks, ru_idx = book_hit_entry
+                if not forced_book or (best_idx in forced_book and len(forced_book) < k_rem):
+                    solver_mode = "opening_book"
+                    candidates, _ = self._informative_from_local(local_out, opened_mask)
+                    quick = self._quick_score_local(local_out, candidates, k_rem)
+                    quick_map = {c: (val, ent) for val, c, ent in quick}
+                    best_quick_val, best_ent = quick_map.get(best_idx, (quick[0][0], 0.0))
+                    others = [
+                        (exp_clicks + max(0.0, val - best_quick_val), c, ent)
+                        for val, c, ent in quick
+                        if c != best_idx
+                    ]
+                    others.sort(key=lambda t: (round(t[0], 6), -round(t[2], 6), t[1]))
+                    scored_list = [(exp_clicks, best_idx, best_ent)] + others
+                    _book_resolved = True
+
+        if not _book_resolved:
+            candidates, forced = self._informative_from_local(local_out, opened_mask)
+
+            if local_w is not None:
+                if len(forced) >= k_rem:
+                    solver_mode = "forced"
+                    scored_list = [(float(k_rem), c, 0.0) for c in forced]
+                else:
+                    local_neg_wlogw = -local_w * np.log2(np.maximum(local_w, 1e-300))
+                    if m <= self.EXACT_WEIGHTED_LIMIT or k_rem == 1:
+                        exact_list, exact_ok = self._solve_exact_weighted_root(
+                            local_out,
+                            local_w,
+                            candidates,
+                            forced,
+                            opened_mask,
+                            k_rem,
+                            local_neg_wlogw=local_neg_wlogw,
+                        )
+                        if exact_ok:
+                            solver_mode = "adaptive_exact"
+                            scored_list = exact_list
+                        else:
+                            solver_mode = "adaptive_2ply"
+                            scored_list = self._evaluate_2ply_weighted(
+                                local_out,
+                                local_w,
+                                candidates,
+                                opened_mask,
+                                k_rem,
+                                local_neg_wlogw=local_neg_wlogw,
+                            )
                     else:
                         solver_mode = "adaptive_2ply"
                         scored_list = self._evaluate_2ply_weighted(
@@ -1731,31 +2127,6 @@ class SnowmanSolver:
                             k_rem,
                             local_neg_wlogw=local_neg_wlogw,
                         )
-                else:
-                    solver_mode = "adaptive_2ply"
-                    scored_list = self._evaluate_2ply_weighted(
-                        local_out,
-                        local_w,
-                        candidates,
-                        opened_mask,
-                        k_rem,
-                        local_neg_wlogw=local_neg_wlogw,
-                    )
-        else:
-            book_hit = self._lookup_opening_book(board, (use_book, book, book_max_depth))
-            if book_hit is not None and not forced:
-                best_idx, exp_clicks = book_hit
-                solver_mode = "opening_book"
-                quick = self._quick_score_local(local_out, candidates, k_rem)
-                quick_map = {c: (val, ent) for val, c, ent in quick}
-                best_quick_val, best_ent = quick_map.get(best_idx, (quick[0][0], 0.0))
-                others = [
-                    (exp_clicks + max(0.0, val - best_quick_val), c, ent)
-                    for val, c, ent in quick
-                    if c != best_idx
-                ]
-                others.sort(key=lambda t: (round(t[0], 6), -round(t[2], 6), t[1]))
-                scored_list = [(exp_clicks, best_idx, best_ent)] + others
             elif len(forced) >= k_rem:
                 solver_mode = "forced"
                 scored_list = [(float(k_rem), c, 0.0) for c in forced]
@@ -1769,6 +2140,9 @@ class SnowmanSolver:
                 else:
                     solver_mode = "lookahead_2ply"
                     scored_list = self._evaluate_2ply(local_out, candidates, opened_mask, k_rem)
+            elif self.USE_3PLY_SELECTIVE and m <= self.PLY3_MAX_HYPS:
+                solver_mode = "lookahead_3ply"
+                scored_list = self._evaluate_3ply_selective(local_out, candidates, opened_mask, k_rem)
             else:
                 solver_mode = "lookahead_2ply"
                 scored_list = self._evaluate_2ply(local_out, candidates, opened_mask, k_rem)

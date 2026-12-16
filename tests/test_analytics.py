@@ -199,7 +199,7 @@ class TestAnalyticsAndAdaptivePrior(unittest.TestCase):
             analytics.add_board([6, 7, 8, 26], clicks_used=11, red_indices=[14, 15, 17, 20, 29], full_reveal_seen=True)
 
             win = ControlWindow(cfg, solver, stats, create_app_icon(), analytics_store=analytics)
-            self.assertEqual(win.tabs.count(), 5)
+            self.assertEqual(win.tabs.count(), 6)
             self.assertEqual(len(win.heatmap_labels), NUM_CELLS)
             win.tabs.setCurrentIndex(2)
             win.refresh_analytics()

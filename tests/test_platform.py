@@ -74,7 +74,7 @@ class _FakeHTTPResponse:
 class TestVersionAndConfig(unittest.TestCase):
     def test_version_constants(self) -> None:
         self.assertEqual(version.APP_NAME, "Stalzone Snowman Solver")
-        self.assertEqual(version.APP_VERSION, "1.0.1")
+        self.assertEqual(version.APP_VERSION, "1.1.0")
         self.assertEqual(version.GITHUB_OWNER, "taransacha-oss")
         self.assertEqual(version.GITHUB_REPO, "taransacha-oss/stalzone-snowman-solver")
         self.assertEqual(version.REPO_URL, "https://github.com/taransacha-oss/stalzone-snowman-solver")

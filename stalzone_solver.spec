@@ -15,19 +15,20 @@ SPEC_DIR = Path(SPECPATH).resolve()
 OPENING_BOOK = SPEC_DIR / "data" / "opening_book.json"
 APP_ICON = SPEC_DIR / "assets" / "app_icon.ico"
 
-# Bundle only the precomputed opening book into data/ (never personal configs/logs/stats).
+# Bundle the precomputed opening book into data/ and app icon into assets/
+# (never personal configs, logs, stats, or web_profile cache).
 DATAS = []
 if OPENING_BOOK.exists():
     DATAS.append((str(OPENING_BOOK), "data"))
+if APP_ICON.exists():
+    DATAS.append((str(APP_ICON), "assets"))
 
-# Exclude unused heavy PySide6 / Qt6 modules & dev libraries to keep the portable zip slim (~45-75 MB).
+# Exclude unused heavy PySide6 / Qt6 modules & dev libraries while KEEPING
+# QtWebEngineCore, QtWebEngineWidgets, QtWebChannel, QtQuick, QtQuickWidgets,
+# QtQml, QtQmlModels, QtPositioning, and QtPrintSupport for the interactive map overlay.
 EXCLUDED_MODULES = [
-    # Qt WebEngine / Web
-    "PySide6.QtWebEngine",
-    "PySide6.QtWebEngineCore",
-    "PySide6.QtWebEngineWidgets",
+    # Unused Qt Web modules (keep QtWebEngineCore, QtWebEngineWidgets, QtWebChannel)
     "PySide6.QtWebEngineQuick",
-    "PySide6.QtWebChannel",
     "PySide6.QtWebSockets",
     "PySide6.QtWebView",
     # Qt PDF
@@ -44,10 +45,7 @@ EXCLUDED_MODULES = [
     "PySide6.QtMultimedia",
     "PySide6.QtMultimediaWidgets",
     "PySide6.QtSpatialAudio",
-    # Qt QML / Quick
-    "PySide6.QtQml",
-    "PySide6.QtQuick",
-    "PySide6.QtQuickWidgets",
+    # Unused Qt Quick add-ons (keep QtQml, QtQmlModels, QtQuick, QtQuickWidgets)
     "PySide6.QtQuickControls2",
     "PySide6.QtQuick3D",
     "PySide6.QtQuickDialogs2",
@@ -60,10 +58,9 @@ EXCLUDED_MODULES = [
     "PySide6.QtDataVisualization",
     "PySide6.QtGraphs",
     "PySide6.QtGraphsWidgets",
-    # Other unused Qt modules
+    # Other unused Qt modules (keep QtPositioning, QtPrintSupport)
     "PySide6.QtBluetooth",
     "PySide6.QtNfc",
-    "PySide6.QtPositioning",
     "PySide6.QtLocation",
     "PySide6.QtRemoteObjects",
     "PySide6.QtScxml",
@@ -74,7 +71,6 @@ EXCLUDED_MODULES = [
     "PySide6.QtTest",
     "PySide6.QtTextToSpeech",
     "PySide6.QtVirtualKeyboard",
-    "PySide6.QtPrintSupport",
     "PySide6.QtDBus",
     # Heavy unrelated Python libraries
     "tkinter",
@@ -85,15 +81,15 @@ EXCLUDED_MODULES = [
 ]
 
 # Lowercase substrings of unused heavy Qt6 binaries/resources to prune if pulled in transitively.
+# WebEngine core binaries & resources (QtWebEngineProcess.exe, icudtl.dat, qtwebengine*.pak,
+# v8_context_snapshot.bin, qtwebengine_locales, Qt6WebEngine*, Qt6WebChannel*, Qt6Quick*,
+# Qt6Qml*, Qt6Positioning*, Qt6PrintSupport*) are intentionally preserved.
 PRUNE_QT_PATTERNS = (
-    "qt6webengine",
-    "qtwebengine",
     "qt6pdf",
     "qt63d",
     "qt6multimedia",
     "qt6spatialaudio",
-    "qt6qml",
-    "qt6quick",
+    "qt6quick3d",
     "qt6sql",
     "qt6designer",
     "qt6charts",
@@ -102,16 +98,19 @@ PRUNE_QT_PATTERNS = (
     "qt6bluetooth",
     "qt6nfc",
     "qt6location",
-    "qt6positioning",
     "qt6sensors",
     "qt6serial",
     "qt6remoteobjects",
-    "qt6webchannel",
+    "qt6scxml",
+    "qt6statemachine",
     "qt6websockets",
     "qt6texttospeech",
     "qt6virtualkeyboard",
     "qt6test",
     "qt6help",
+    # Release Qt6WebEngineCore.dll never loads debug pak/snapshot resources (~77 MB savings)
+    ".debug.pak",
+    ".debug.bin",
 )
 
 
@@ -131,6 +130,16 @@ a = Analysis(
     datas=DATAS,
     hiddenimports=[
         "mss.windows",
+        # Explicitly include lazily-imported QtWebEngine modules so PyInstaller runs
+        # PySide6 WebEngine hooks (QtWebEngineProcess.exe, icudtl.dat, *.pak, locales).
+        "PySide6.QtWebEngineCore",
+        "PySide6.QtWebEngineWidgets",
+        "PySide6.QtWebChannel",
+        "PySide6.QtQuick",
+        "PySide6.QtQuickWidgets",
+        "PySide6.QtQml",
+        "PySide6.QtPositioning",
+        "PySide6.QtPrintSupport",
     ],
     hookspath=[],
     hooksconfig={},

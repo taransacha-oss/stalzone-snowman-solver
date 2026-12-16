@@ -21,6 +21,7 @@ data/stats.json
 data/board_analytics.json
 data/logs/
 data/updates/
+data/web_profile/
 *.corrupt
 *.tmp
 diagnostic_bundle_*.zip

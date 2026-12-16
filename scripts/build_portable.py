@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import json
 import re
 import shutil
 import subprocess
@@ -28,7 +29,7 @@ DIST_DIR = PROJECT_ROOT / "dist"
 BUNDLE_NAME = "StalzoneSnowmanSolver"
 BUNDLE_DIR = DIST_DIR / BUNDLE_NAME
 EXE_NAME = f"{BUNDLE_NAME}.exe"
-FALLBACK_VERSION = "1.0.1"
+FALLBACK_VERSION = "1.1.0"
 
 PERSONAL_DATA_FILES = (
     "config.json",
@@ -38,6 +39,13 @@ PERSONAL_DATA_FILES = (
 PERSONAL_DATA_DIRS = (
     "logs",
     "updates",
+    "web_profile",
+)
+
+REQUIRED_WEBENGINE_FILES = (
+    "QtWebEngineProcess.exe",
+    "icudtl.dat",
+    "qtwebengine_resources.pak",
 )
 
 
@@ -46,7 +54,7 @@ def read_app_version(project_root: Path = PROJECT_ROOT) -> str:
     version_file = project_root / "version.py"
     if not version_file.exists():
         return FALLBACK_VERSION
-    text = version_file.read_text(encoding="utf-8")
+    text = version_file.read_text(encoding="utf-8-sig")
     match = re.search(r'^APP_VERSION\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
     if match:
         return match.group(1).strip()
@@ -73,6 +81,7 @@ def run_preflight_checks(project_root: Path = PROJECT_ROOT) -> tuple[list[str], 
     errors: list[str] = []
     required_files = [
         project_root / "main.py",
+        project_root / "version.py",
         project_root / "stalzone_solver.spec",
         project_root / "assets" / "app_icon.ico",
         project_root / "data" / "opening_book.json",
@@ -84,15 +93,57 @@ def run_preflight_checks(project_root: Path = PROJECT_ROOT) -> tuple[list[str], 
         if not path.exists():
             errors.append(f"Missing required file: {path.relative_to(project_root)}")
 
+    version_path = project_root / "version.py"
+    if version_path.exists():
+        version_text = version_path.read_text(encoding="utf-8-sig")
+        if not re.search(r'^APP_VERSION\s*=\s*["\'][^"\']+["\']', version_text, re.MULTILINE):
+            errors.append("version.py does not define a valid APP_VERSION string")
+
+    icon_path = project_root / "assets" / "app_icon.ico"
+    if icon_path.exists() and icon_path.stat().st_size == 0:
+        errors.append("assets/app_icon.ico is empty")
+
+    book_path = project_root / "data" / "opening_book.json"
+    if book_path.exists():
+        try:
+            book_data = json.loads(book_path.read_text(encoding="utf-8-sig"))
+            if not isinstance(book_data, dict) or not book_data:
+                errors.append("data/opening_book.json must be a non-empty JSON object")
+        except (OSError, ValueError) as exc:
+            errors.append(f"Invalid data/opening_book.json: {exc}")
+
     spec_path = project_root / "stalzone_solver.spec"
     if spec_path.exists():
         try:
             verify_spec_syntax(spec_path)
+            spec_text = spec_path.read_text(encoding="utf-8")
+            for required_mod in ("PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets"):
+                if f'"{required_mod}"' in spec_text.split("EXCLUDED_MODULES", 1)[-1].split("]", 1)[0]:
+                    errors.append(
+                        f"stalzone_solver.spec excludes {required_mod}, which is required for the map overlay"
+                    )
         except SyntaxError as exc:
             errors.append(f"Syntax error in stalzone_solver.spec: {exc}")
 
     pyinstaller_available = importlib.util.find_spec("PyInstaller") is not None
     return errors, pyinstaller_available
+
+
+def verify_webengine_bundle(bundle_dir: Path) -> tuple[dict[str, Path], list[str]]:
+    """Verify QtWebEngineProcess.exe and core Chromium resource files exist in the built bundle."""
+    found: dict[str, Path] = {}
+    targets = {name.lower(): name for name in REQUIRED_WEBENGINE_FILES}
+    for path in bundle_dir.rglob("*"):
+        if not path.is_file():
+            continue
+        key = path.name.lower()
+        if key in targets and targets[key] not in found:
+            found[targets[key]] = path
+            if len(found) == len(REQUIRED_WEBENGINE_FILES):
+                break
+
+    missing = [name for name in REQUIRED_WEBENGINE_FILES if name not in found]
+    return found, missing
 
 
 def scrub_personal_data(bundle_dir: Path) -> None:
@@ -196,6 +247,21 @@ def build_portable(
     if not any(p.exists() for p in bundled_book_candidates):
         print("[build_portable] ERROR: data/opening_book.json was not bundled into dist!", file=sys.stderr)
         return 1
+
+    # Verify QtWebEngine runtime & resources exist in onedir bundle
+    webengine_found, webengine_missing = verify_webengine_bundle(BUNDLE_DIR)
+    if webengine_missing:
+        print(
+            "[build_portable] ERROR: Missing required QtWebEngine runtime files in dist: "
+            + ", ".join(webengine_missing),
+            file=sys.stderr,
+        )
+        return 1
+    rel_found = ", ".join(
+        f"{name} ({path.relative_to(BUNDLE_DIR).as_posix()})"
+        for name, path in webengine_found.items()
+    )
+    print(f"[build_portable] WebEngine   : OK ({rel_found})")
 
     # Copy top-level documentation & license into portable folder
     shutil.copy2(PROJECT_ROOT / "LICENSE", BUNDLE_DIR / "LICENSE")

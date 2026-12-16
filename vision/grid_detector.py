@@ -126,11 +126,15 @@ class GridDetector:
         self,
         bgr_img: np.ndarray,
         screen_offset: tuple[int, int] = (0, 0),
+        roi_rect: tuple[int, int, int, int] | None = None,
     ) -> GridCalibration | None:
         """Locate the 5x6 Snowman Lottery grid in `bgr_img`.
 
         Works on full screenshots (1080p/1440p/4K/ultrawide), small windows, letterboxed
         frames, and tightly cropped lottery windows.
+        When `roi_rect=(x, y, w, h)` (in the same screen coordinate space as `screen_offset`,
+        e.g. `GameWindowInfo.client_rect`) is supplied, detection crops to that ROI for
+        faster, distraction-free localization while returning screen-space coordinates.
         Returns a `GridCalibration` in screen coordinates if found (>=22 valid cells), else None.
         """
         if bgr_img is None or bgr_img.ndim != 3 or bgr_img.shape[2] < 3:
@@ -138,6 +142,22 @@ class GridDetector:
         img_h, img_w = bgr_img.shape[:2]
         if img_w < 160 or img_h < 130:
             return None
+
+        ox, oy = int(screen_offset[0]), int(screen_offset[1])
+        if roi_rect is not None:
+            rx, ry, rw, rh = (int(roi_rect[0]), int(roi_rect[1]), int(roi_rect[2]), int(roi_rect[3]))
+            if rw < 160 or rh < 130:
+                return None
+            lx0 = max(0, rx - ox)
+            ly0 = max(0, ry - oy)
+            lx1 = min(img_w, rx + rw - ox)
+            ly1 = min(img_h, ry + rh - oy)
+            if (lx1 - lx0) < 160 or (ly1 - ly0) < 130:
+                return None
+            bgr_img = bgr_img[ly0:ly1, lx0:lx1]
+            ox += lx0
+            oy += ly0
+            img_h, img_w = bgr_img.shape[:2]
 
         # Downscale for fast multi-scale comb-filter sweep (~720px max dim preserves 1080p/4K grids)
         scale = min(1.0, 720.0 / max(img_w, img_h))
@@ -175,11 +195,11 @@ class GridDetector:
         hsv_small = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
         h_s, s_s, v_s = hsv_small[:, :, 0], hsv_small[:, :, 1], hsv_small[:, :, 2]
         chromatic_mask = (
-            ((h_s >= 104) & (h_s <= 138) & (s_s >= 60) & (v_s >= 28) & (v_s <= 175))
-            | ((h_s >= 8) & (h_s <= 31) & (s_s >= 70) & (v_s >= 38) & (v_s <= 215))
-            | (((h_s <= 10) | (h_s >= 156)) & (s_s >= 56) & (v_s >= 32) & (v_s <= 195))
+            ((h_s >= 102) & (h_s <= 140) & (s_s >= 56) & (v_s >= 20) & (v_s <= 195))
+            | ((h_s >= 8) & (h_s <= 32) & (s_s >= 82) & (v_s >= 30) & (v_s <= 232))
+            | (((h_s <= 10) | (h_s >= 156)) & (s_s >= 54) & (v_s >= 24) & (v_s <= 215))
         )
-        gray_tile_mask = (s_s < 66) & (v_s >= 24) & (v_s <= 165) & (~chromatic_mask)
+        gray_tile_mask = (s_s < 84) & (v_s >= 18) & (v_s <= 185) & (~chromatic_mask)
         valid_tile_mask = (chromatic_mask | gray_tile_mask).astype(np.float32)
         weighted_tile_mask = chromatic_mask.astype(np.float32) + 0.45 * gray_tile_mask.astype(np.float32)
 
@@ -356,7 +376,6 @@ class GridDetector:
             return None
 
         cal_local = best_verified[2]
-        ox, oy = screen_offset
         return GridCalibration(
             x=cal_local.x + ox,
             y=cal_local.y + oy,

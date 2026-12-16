@@ -1,5 +1,6 @@
-"""Integration & regression tests for Config, StatsStore, Themes, Charts, Replay, Onboarding,
-Win32 overlay/hotkeys, DPI mapping, ControlWindow, Safe Manual Mode, and AppController.
+"""Integration & regression tests for Config, StatsStore, Tactical PDA Themes, Vector Icons,
+Snowfall Overlay, Charts, Replay, 3-Step Onboarding Wizard, UpdateAvailableDialog,
+Win32 overlay/hotkeys, DPI mapping, 6-Tab ControlWindow, Safe Manual Mode, and AppController.
 """
 
 from __future__ import annotations
@@ -14,7 +15,15 @@ import mss
 import numpy as np
 from PySide6.QtCore import QRect
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QGroupBox,
+    QLabel,
+    QPushButton,
+    QRadioButton,
+    QWidget,
+)
 
 from config import DEFAULT_GAP_RATIO, AppConfig, GridCalibration, load_config, save_config
 from main import AppController, CaptureWorker
@@ -25,9 +34,11 @@ from storage.stats_store import StatsStore, compute_detailed_stats
 from ui.calibrator import logical_rect_to_physical_calibration
 from ui.charts import ClicksHistogramWidget, RollingTrendWidget
 from ui.control_window import ControlWindow
+from ui.icons import ICON_NAMES, get_icon, get_pixmap
 from ui.onboarding import OnboardingDialog
 from ui.overlay import HEADER_PAD_LOGICAL, LotteryOverlay, compute_overlay_geometry
 from ui.replay_dialog import BoardReplayDialog
+from ui.snowfall import SNOWFALL_PRESETS, SnowfallOverlayWidget
 from ui.themes import THEME_DARK, THEME_WINTER, get_theme_palette, get_theme_stylesheet
 from ui.tray import TrayController, create_app_icon
 from ui.win32_utils import (
@@ -38,11 +49,18 @@ from ui.win32_utils import (
     get_window_display_affinity,
     parse_hotkey_string,
 )
-from ui.winter_widgets import UpdateBanner, WinterHeaderBanner
+from ui.winter_widgets import (
+    UpdateAvailableDialog,
+    UpdateBanner,
+    WinterHeaderBanner,
+    WinterHeaderBar,
+)
 from updater.github_updater import UpdateInfo
 from vision.cell_classifier import CellDebugInfo
 
 _APP: QApplication | None = None
+
+FORBIDDEN_UI_EMOJIS = ("❄", "🛡", "↻", "⚑", "🗺", "⚙", "★", "⚠", "✓", "▶", "☾", "⌨", "●", "🔥", "🎯", "💎", "✨")
 
 
 def _ensure_qapp() -> QApplication:
@@ -54,22 +72,43 @@ def _ensure_qapp() -> QApplication:
     return inst  # type: ignore[return-value]
 
 
+def _assert_zero_emojis(root: QWidget, context: str) -> None:
+    """Assert zero Unicode emojis appear in buttons, tabs, headers, labels, checkboxes, or radios."""
+    texts: list[tuple[str, str]] = []
+    for cls in (QPushButton, QLabel, QCheckBox, QRadioButton):
+        for w in root.findChildren(cls):
+            txt = w.text()
+            if txt:
+                texts.append((cls.__name__, txt))
+    for gb in root.findChildren(QGroupBox):
+        if gb.title():
+            texts.append(("QGroupBox", gb.title()))
+    if hasattr(root, "tabs"):
+        for i in range(root.tabs.count()):
+            texts.append((f"Tab[{i}]", root.tabs.tabText(i)))
+
+    for src, txt in texts:
+        for ch in FORBIDDEN_UI_EMOJIS:
+            if ch in txt:
+                raise AssertionError(f"{context}: forbidden emoji {ch!r} found in {src}: {txt!r}")
+
+
 def _assert_no_overlay_leak(cal: GridCalibration, msg: str) -> None:
-    """Grab screen region with mss and assert neon-emerald #1 overlay badge RGB(36,245,165) did NOT leak."""
+    """Grab screen region with mss and assert Tactical Gold #1 badge RGB(245,185,66) did NOT leak."""
     with mss.MSS() as sct:
         grab = np.asarray(
             sct.grab({"left": cal.x, "top": cal.y, "width": cal.w, "height": cal.h})
         )[:, :, :3]
-        # BGR for RGB(36, 245, 165) is (165, 245, 36)
-        emerald_px = int(
+        # BGR for RGB(245, 185, 66) is (66, 185, 245)
+        gold_px = int(
             np.count_nonzero(
-                (np.abs(grab[:, :, 0].astype(int) - 165) <= 6)
-                & (np.abs(grab[:, :, 1].astype(int) - 245) <= 6)
-                & (np.abs(grab[:, :, 2].astype(int) - 36) <= 6)
+                (np.abs(grab[:, :, 0].astype(int) - 66) <= 6)
+                & (np.abs(grab[:, :, 1].astype(int) - 185) <= 6)
+                & (np.abs(grab[:, :, 2].astype(int) - 245) <= 6)
             )
         )
-        if emerald_px != 0:
-            raise AssertionError(f"{msg}: {emerald_px} overlay emerald pixels leaked into mss capture!")
+        if gold_px != 0:
+            raise AssertionError(f"{msg}: {gold_px} overlay gold pixels leaked into mss capture!")
 
 
 class TestStorageConfigAndOverlay(unittest.TestCase):
@@ -81,12 +120,18 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
             cfg.minimal_mode = True
             cfg.theme = "dark"
             cfg.safe_manual_mode = True
+            cfg.snowfall_enabled = False
+            cfg.snowfall_intensity = "blizzard"
+            cfg.sleep_when_game_closed = False
             save_config(cfg, p)
 
             loaded = load_config(p)
             self.assertTrue(loaded.minimal_mode)
             self.assertEqual(loaded.theme, "dark")
             self.assertTrue(loaded.safe_manual_mode)
+            self.assertFalse(loaded.snowfall_enabled)
+            self.assertEqual(loaded.snowfall_intensity, "blizzard")
+            self.assertFalse(loaded.sleep_when_game_closed)
             cal = loaded.get_calibration(1920, 1080)
             self.assertIsNotNone(cal)
             self.assertEqual((cal.x, cal.y, cal.w, cal.h), (700, 200, 800, 664))
@@ -122,6 +167,8 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
             self.assertEqual(sanitized.game_mode, "auto")
             self.assertEqual(sanitized.theme, "winter")
             self.assertEqual(sanitized.hotkeys["toggle_overlay"], "F8")
+            self.assertEqual(sanitized.hotkeys["toggle_map"], "Alt+M")
+            self.assertEqual(sanitized.hotkeys["toggle_map_clickthrough"], "Alt+Shift+M")
 
             cal = GridCalibration.from_dict({"x": 10, "y": 20, "w": 500, "h": 400})
             self.assertAlmostEqual(cal.gap_x_ratio, DEFAULT_GAP_RATIO, places=4)
@@ -175,7 +222,21 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
             self.assertTrue((Path(td) / "stats.json.corrupt").exists())
 
     def test_hotkey_parser_and_conflict_reporting(self) -> None:
-        for hk in ("F6", "F7", "F8", "F9", "F10", "F13", "Ctrl+Shift+O", "Alt+F7", "Ctrl+NUMPAD5", "INS", "PAGEUP"):
+        for hk in (
+            "F6",
+            "F7",
+            "F8",
+            "F9",
+            "F10",
+            "F13",
+            "Alt+M",
+            "Alt+Shift+M",
+            "Ctrl+Shift+O",
+            "Alt+F7",
+            "Ctrl+NUMPAD5",
+            "INS",
+            "PAGEUP",
+        ):
             parsed = parse_hotkey_string(hk)
             self.assertIsNotNone(parsed, f"Failed to parse {hk}")
         self.assertIsNone(parse_hotkey_string("INVALID_KEY"))
@@ -324,19 +385,92 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
             overlay.close()
             app.processEvents()
 
-    def test_themes_and_winter_widgets_render(self) -> None:
+    def test_tactical_vector_icons_render(self) -> None:
+        _ensure_qapp()
+        self.assertGreaterEqual(len(ICON_NAMES), 19)
+        for name in ICON_NAMES:
+            pix16 = get_pixmap(name, size=16)
+            pix20 = get_pixmap(name, size=20, color="#d99a2b")
+            ico = get_icon(name, size=16)
+            self.assertFalse(pix16.isNull(), f"Null 16px pixmap for icon {name}")
+            self.assertFalse(pix20.isNull(), f"Null 20px pixmap for icon {name}")
+            self.assertFalse(ico.isNull(), f"Null QIcon for icon {name}")
+            # Verify actual non-transparent vector ink was drawn
+            img = pix16.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+            arr = np.frombuffer(img.constBits(), dtype=np.uint8).reshape((img.height(), img.width(), 4))
+            ink_px = int(np.count_nonzero(arr[:, :, 3] > 20))
+            self.assertGreater(ink_px, 15, f"Icon {name!r} appears blank ({ink_px} opaque pixels)")
+
+    def test_snowfall_overlay_presets_and_auto_pause(self) -> None:
+        app = _ensure_qapp()
+        host = QWidget()
+        host.resize(640, 420)
+        snow = SnowfallOverlayWidget(host, enabled=True, intensity="medium")
+        try:
+            # Verify all 3 flake presets
+            for key, expected_count in SNOWFALL_PRESETS.items():
+                snow.set_intensity(key)
+                self.assertEqual(snow.intensity, key)
+                self.assertEqual(snow.flake_count, expected_count)
+
+            # Before host is shown, timer MUST be paused (0% CPU)
+            self.assertFalse(snow.is_running)
+
+            # Showing host automatically starts timer and paints cleanly
+            host.show()
+            app.processEvents()
+            self.assertTrue(snow.is_running)
+            self.assertEqual(snow.size(), host.size())
+            pix = snow.grab()
+            self.assertEqual(pix.size(), host.size())
+
+            # Hiding host automatically pauses timer (0% CPU in tray)
+            host.hide()
+            app.processEvents()
+            self.assertFalse(snow.is_running)
+
+            # Re-showing resumes timer; disabling hides widget & stops timer
+            host.show()
+            app.processEvents()
+            self.assertTrue(snow.is_running)
+            snow.set_enabled(False)
+            app.processEvents()
+            self.assertFalse(snow.is_running)
+            self.assertFalse(snow.isVisible())
+        finally:
+            snow.shutdown()
+            host.close()
+            app.processEvents()
+
+    def test_themes_header_and_update_dialogs_render(self) -> None:
         app = _ensure_qapp()
         css_winter = get_theme_stylesheet(THEME_WINTER)
         css_dark = get_theme_stylesheet(THEME_DARK)
-        self.assertIn("#070e1f", css_winter)
-        self.assertIn("#38d9f5", css_winter)
-        self.assertIn("#11141b", css_dark)
+        self.assertIn("#0d1117", css_winter)
+        self.assertIn("#4d88c4", css_winter)
+        self.assertIn("#d99a2b", css_winter)
+        self.assertIn("#111317", css_dark)
         self.assertNotEqual(get_theme_palette(THEME_WINTER)["bg_deep"], get_theme_palette(THEME_DARK)["bg_deep"])
+        self.assertIs(WinterHeaderBar, WinterHeaderBanner)
 
-        banner = WinterHeaderBanner(version="1.0.0", theme_name=THEME_WINTER)
+        banner = WinterHeaderBanner(version="1.1.0", theme_name=THEME_WINTER)
         upd_banner = UpdateBanner(theme_name=THEME_WINTER)
+        info = UpdateInfo(
+            tag_name="v1.2.0",
+            version="1.2.0",
+            release_notes="- Новая тактическая карта\n- Ускорение дебютной книги",
+            html_url="https://github.com/taransacha-oss/stalzone-snowman-solver/releases/tag/v1.2.0",
+            zip_url="https://example.com/update.zip",
+            zip_name="update.zip",
+            sha256_url="",
+            published_at="2026-12-20T00:00:00Z",
+        )
+        upd_dlg_dl = UpdateAvailableDialog(info, current_version="1.1.0", theme_name=THEME_WINTER)
+        upd_dlg_later = UpdateAvailableDialog(info, current_version="1.1.0", theme_name=THEME_DARK)
+        upd_dlg_skip = UpdateAvailableDialog(info, current_version="1.1.0", theme_name=THEME_WINTER)
         try:
-            banner.resize(980, 68)
+            banner.resize(980, 52)
+            _assert_zero_emojis(banner, "WinterHeaderBanner")
             for th in (THEME_WINTER, THEME_DARK):
                 banner.set_theme(th)
                 banner.set_status(overlay_enabled=True, safe_manual_mode=False, lottery_visible=True)
@@ -344,33 +478,58 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
                 banner.set_status(overlay_enabled=False, safe_manual_mode=True, lottery_visible=False)
                 self.assertIn("Ручной", banner.lbl_status_pill.text())
                 pix = banner.grab()
-                self.assertEqual(pix.height(), 68)
+                self.assertEqual(pix.height(), 52)
                 self.assertGreater(pix.width(), 500)
 
-            info = UpdateInfo(
-                tag_name="v1.1.0",
-                version="1.1.0",
-                release_notes="Новые графики и улучшения солвера",
-                html_url="https://github.com/taransacha-oss/stalzone-snowman-solver/releases/tag/v1.1.0",
-                zip_url="https://example.com/update.zip",
-                zip_name="update.zip",
-                sha256_url="",
-                published_at="2026-12-20T00:00:00Z",
-            )
             skipped: list[str] = []
             upd_banner.skip_version_requested.connect(skipped.append)
             upd_banner.show_update(info)
+            _assert_zero_emojis(upd_banner, "UpdateBanner")
             self.assertFalse(upd_banner.isHidden())
-            self.assertIn("v1.1.0", upd_banner.lbl_headline.text())
+            self.assertIn("v1.2.0", upd_banner.lbl_headline.text())
+            self.assertEqual(upd_banner.btn_update.text(), "Скачать сейчас")
+            self.assertEqual(upd_banner.btn_later.text(), "Отложить")
+            self.assertEqual(upd_banner.btn_skip.text(), "Пропустить")
             upd_banner.set_download_progress(512_000, 1_024_000)
             self.assertEqual(upd_banner.prg_download.value(), 50)
             upd_banner.btn_skip.click()
             app.processEvents()
-            self.assertEqual(skipped, ["1.1.0"])
+            self.assertEqual(skipped, ["1.2.0"])
             self.assertTrue(upd_banner.isHidden())
+
+            # Test UpdateAvailableDialog actions & rendering
+            _assert_zero_emojis(upd_dlg_dl, "UpdateAvailableDialog")
+            self.assertIn("v1.1.0", upd_dlg_dl.lbl_version_transition.text())
+            self.assertIn("v1.2.0", upd_dlg_dl.lbl_version_transition.text())
+            self.assertIn("SHA256", upd_dlg_dl.lbl_security_note.text())
+            self.assertGreater(upd_dlg_dl.grab().width(), 450)
+
+            actions: list[str] = []
+            upd_dlg_dl.action_chosen.connect(lambda act, _i: actions.append(act))
+            upd_dlg_later.action_chosen.connect(lambda act, _i: actions.append(act))
+            upd_dlg_skip.action_chosen.connect(lambda act, _i: actions.append(act))
+
+            upd_dlg_dl.btn_download.click()
+            upd_dlg_later.btn_later.click()
+            upd_dlg_skip.btn_skip.click()
+            app.processEvents()
+            self.assertEqual(upd_dlg_dl.chosen_action, UpdateAvailableDialog.ACTION_DOWNLOAD)
+            self.assertEqual(upd_dlg_later.chosen_action, UpdateAvailableDialog.ACTION_LATER)
+            self.assertEqual(upd_dlg_skip.chosen_action, UpdateAvailableDialog.ACTION_SKIP)
+            self.assertEqual(
+                actions,
+                [
+                    UpdateAvailableDialog.ACTION_DOWNLOAD,
+                    UpdateAvailableDialog.ACTION_LATER,
+                    UpdateAvailableDialog.ACTION_SKIP,
+                ],
+            )
         finally:
             banner.close()
             upd_banner.close()
+            upd_dlg_dl.close()
+            upd_dlg_later.close()
+            upd_dlg_skip.close()
             app.processEvents()
 
     def test_charts_paint_empty_and_populated(self) -> None:
@@ -381,14 +540,12 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
             hist.resize(460, 200)
             trend.resize(460, 200)
 
-            # Empty state paint in both themes
             for th in (THEME_WINTER, THEME_DARK):
                 hist.set_theme(th)
                 trend.set_theme(th)
                 self.assertGreater(hist.grab().width(), 400)
                 self.assertGreater(trend.grab().width(), 400)
 
-            # Populated state paint
             clicks = [9, 11, 12, 10, 14, 11, 8, 13, 11, 10, 12, 15, 11, 9, 10]
             hist_dict: dict[int, int] = {}
             for c in clicks:
@@ -410,7 +567,7 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
             trend.close()
             app.processEvents()
 
-    def test_board_replay_dialog_and_onboarding_dialog(self) -> None:
+    def test_board_replay_dialog_and_3step_onboarding_wizard(self) -> None:
         app = _ensure_qapp()
         solver = SnowmanSolver(use_opening_book=True)
         rec = BoardAnalyticsRecord(
@@ -446,7 +603,12 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
             source="screenshot",
         )
         replay_zero = BoardReplayDialog(rec_zero, solver=solver, theme_name=THEME_WINTER)
-        onb = OnboardingDialog(version="1.0.1", initial_theme=THEME_WINTER, initial_safe_mode=False)
+        onb = OnboardingDialog(
+            version="1.1.0",
+            initial_theme=THEME_WINTER,
+            initial_safe_mode=False,
+            active_hotkey_errors={},
+        )
         try:
             self.assertEqual(replay.slider.maximum(), 4)
             self.assertIn("Шаг 0 / 4", replay.lbl_step_counter.text())
@@ -456,28 +618,47 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
             self.assertIn("Финал", replay.lbl_step_title.text())
             self.assertGreater(replay.grab().width(), 500)
 
-            # Screenshot-only card (0 recorded moves): never overlay #1 СОЛВЕР on ★ КЕЙС (e.g. cell 7 = (2,2))
             self.assertEqual(replay_zero.slider.maximum(), 0)
             for idx, tile in enumerate(replay_zero.tiles):
                 self.assertNotIn("#1 СОЛВЕР", tile.text(), f"Unexpected #1 СОЛВЕР at cell {idx}")
             for y_idx in rec_zero.yellow_indices:
                 self.assertIn("★ КЕЙС", replay_zero.tiles[y_idx].text())
 
+            # 3-Step Onboarding Wizard checks
+            _assert_zero_emojis(onb, "OnboardingDialog")
+            self.assertEqual(onb.stack.count(), 3)
+            self.assertEqual(onb.current_step, 0)
+            self.assertGreater(onb.grab().width(), 600)
+
+            onb.set_step(1)
+            self.assertEqual(onb.current_step, 1)
             self.assertFalse(onb.selected_safe_mode)
-            self.assertEqual(onb.selected_theme, THEME_WINTER)
             onb.rad_safe.setChecked(True)
-            onb.rad_dark.setChecked(True)
             app.processEvents()
             self.assertTrue(onb.selected_safe_mode)
-            self.assertEqual(onb.selected_theme, THEME_DARK)
-            self.assertGreater(onb.grab().width(), 500)
+            self.assertFalse(onb.btn_auto_grid.isEnabled())
+
+            onb.set_step(2)
+            self.assertEqual(onb.current_step, 2)
+            self.assertEqual(onb.selected_theme, THEME_WINTER)
+            onb.rad_dark.setChecked(True)
+            onb.chk_snowfall.setChecked(False)
+            onb.chk_sleep_closed.setChecked(False)
+            app.processEvents()
+            res = onb.get_result()
+            self.assertEqual(res["theme"], THEME_DARK)
+            self.assertTrue(res["safe_manual_mode"])
+            self.assertFalse(res["snowfall_enabled"])
+            self.assertFalse(res["sleep_when_game_closed"])
+            self.assertEqual(res["hotkeys"]["toggle_map"], "Alt+M")
+            self.assertEqual(res["hotkeys"]["toggle_map_clickthrough"], "Alt+Shift+M")
         finally:
             replay.close()
             replay_zero.close()
             onb.close()
             app.processEvents()
 
-    def test_control_window_tabs_themes_tooltips_and_benchmark_shutdown(self) -> None:
+    def test_control_window_6_tabs_zero_emojis_snowfall_and_shutdown(self) -> None:
         app = _ensure_qapp()
         with tempfile.TemporaryDirectory() as td:
             cfg = AppConfig()
@@ -490,18 +671,35 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
                     clicks_used=c_used,
                     mode="snowman",
                     solver_replay_clicks=replay_c,
-                    move_history=[MoveTrace(step=1, cell=7, bg="yellow", border="yellow", prob_before=0.13, was_solver_best=True)],
+                    move_history=[
+                        MoveTrace(step=1, cell=7, bg="yellow", border="yellow", prob_before=0.13, was_solver_best=True)
+                    ],
                     dedupe_window_sec=0.0,
                 )
             solver = SnowmanSolver(use_opening_book=False)
             win = ControlWindow(cfg, solver, stats, create_app_icon(), analytics_store=analytics)
             try:
-                self.assertEqual(win.tabs.count(), 5)
+                self.assertEqual(win.tabs.count(), 6)
+                self.assertEqual(win.tabs.tabText(5), "Карта Зоны")
+                _assert_zero_emojis(win, "ControlWindow")
+
                 # Theme switching works cleanly
                 win.apply_theme(THEME_DARK)
                 self.assertEqual(win.cmb_theme.currentIndex(), 1)
                 win.apply_theme(THEME_WINTER)
                 self.assertEqual(win.cmb_theme.currentIndex(), 0)
+
+                # Snowfall settings & auto-pause check
+                win.apply_snowfall_settings(True, "blizzard")
+                self.assertEqual(win.snowfall.flake_count, 78)
+                self.assertFalse(win.snowfall.is_running)
+
+                # Map tab state sync check
+                win.sync_map_state("unloaded", visible=False, click_through=False, cfg=cfg)
+                self.assertIn("0 МБ", win.lbl_map_engine_status.text())
+                win.sync_map_state("active", visible=True, click_through=True, cfg=cfg)
+                self.assertEqual(win.lbl_map_engine_status.text(), "Активна")
+                self.assertTrue(win.btn_map_clickthrough.isChecked())
 
                 # Detailed stats populated on Tab 2
                 det = compute_detailed_stats(stats.records, analytics.records)
@@ -526,8 +724,10 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
                 win.update_live_board(board, res, 30, "Тест", cv_infos=infos)
                 win.show()
                 app.processEvents()
+                self.assertTrue(win.snowfall.is_running)
                 self.assertIn("HSV фона", win.manual_tiles[0].toolTip())
                 self.assertIn("12/0/1", win.manual_tiles[0].toolTip())
+                _assert_zero_emojis(win, "ControlWindow after live update")
 
                 win.sync_mode_combo("turbovik")
                 self.assertEqual(win.cmb_mode.currentIndex(), 2)
@@ -550,33 +750,37 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
                 win.shutdown()
                 app.processEvents()
 
-    def test_tray_safe_mode_action_trigger_emits_bool(self) -> None:
-        """Triggering TrayController.act_safe_mode must emit bool without PySide6 TypeError."""
+    def test_tray_actions_emit_without_pyside6_type_error(self) -> None:
+        """Triggering TrayController actions (including map & safe mode) must work without PySide6 TypeError."""
         app = _ensure_qapp()
         tray = TrayController(create_app_icon())
-        emitted: list[bool] = []
-        tray.safe_mode_toggled.connect(lambda val: emitted.append(bool(val)))
+        emitted_safe: list[bool] = []
+        emitted_map: list[bool] = []
+        emitted_ct: list[bool] = []
+        tray.safe_mode_toggled.connect(lambda val: emitted_safe.append(bool(val)))
+        tray.toggle_map_requested.connect(lambda: emitted_map.append(True))
+        tray.map_click_through_toggled.connect(lambda val: emitted_ct.append(bool(val)))
         try:
             self.assertFalse(tray.act_safe_mode.isChecked())
             tray.act_safe_mode.trigger()
-            app.processEvents()
-            self.assertTrue(tray.act_safe_mode.isChecked())
             tray.act_safe_mode.trigger()
+            tray.act_map.trigger()
+            tray.act_map_clickthrough.trigger()
+            tray.act_map_clickthrough.trigger()
             app.processEvents()
-            self.assertFalse(tray.act_safe_mode.isChecked())
-            self.assertEqual(emitted, [True, False])
+            self.assertEqual(emitted_safe, [True, False])
+            self.assertEqual(emitted_map, [True])
+            self.assertEqual(emitted_ct, [True, False])
         finally:
             tray.cleanup()
             app.processEvents()
 
-    def test_adaptive_idle_fps_and_app_controller_safe_mode_lifecycle(self) -> None:
-        # 1. Verify adaptive idle throttling math
+    def test_adaptive_idle_fps_and_app_controller_lifecycle(self) -> None:
         self.assertAlmostEqual(CaptureWorker.compute_loop_interval(5.0, 0), 0.2, places=3)
         self.assertAlmostEqual(CaptureWorker.compute_loop_interval(5.0, 11), 0.2, places=3)
         self.assertAlmostEqual(CaptureWorker.compute_loop_interval(5.0, 12), 1.0, places=3)
         self.assertAlmostEqual(CaptureWorker.compute_loop_interval(5.0, 50), 1.0, places=3)
 
-        # 2. Verify AppController lifecycle, mode switching, and safe_manual_mode pausing capture cleanly
         app = _ensure_qapp()
         with tempfile.TemporaryDirectory() as td:
             ctrl = AppController(
@@ -591,6 +795,10 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
             )
             try:
                 app.processEvents()
+                # Strictly lazy map overlay: zero Chromium spawned at startup!
+                self.assertEqual(ctrl.map_overlay.engine_state(), "unloaded")
+                self.assertFalse(ctrl.map_overlay.isVisible())
+
                 with ctrl.worker._lock:
                     ctrl.worker._detected_mode = "turbovik"
                 ctrl._set_mode_pref("snowman")
@@ -600,14 +808,12 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
                 self.assertEqual(ctrl.overlay._game_mode, "turbovik")
                 self.assertEqual(ctrl.control_window.cmb_mode.currentIndex(), 0)
 
-                # Safe manual mode pauses capture worker & hides overlay cleanly
                 ctrl.set_safe_manual_mode(True)
                 self.assertTrue(ctrl.cfg.safe_manual_mode)
                 self.assertTrue(ctrl.worker.is_paused)
                 self.assertFalse(ctrl.overlay.isVisible())
                 self.assertFalse(ctrl.tray.act_overlay.isEnabled())
 
-                # Turning safe manual mode off resumes capture cleanly
                 ctrl.set_safe_manual_mode(False)
                 self.assertFalse(ctrl.cfg.safe_manual_mode)
                 self.assertFalse(ctrl.worker.is_paused)
@@ -617,13 +823,12 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
                 self.assertFalse(ctrl._overlay_enabled)
                 self.assertTrue(ctrl.worker.is_paused)
 
-                # Saving unrelated settings while paused via F8 must preserve paused state
                 ctrl.cfg.capture_fps = 6.0
-                ctrl._apply_config(ctrl.cfg)
+                ctrl._apply_config(ctrl.cfg, show_dialog=False)
                 self.assertFalse(ctrl._overlay_enabled)
                 self.assertTrue(ctrl.worker.is_paused)
 
-                # Triggering safe mode via Tray QAction must work cleanly without TypeError
+                # Triggering safe mode & map clickthrough via Tray QAction
                 ctrl.tray.act_safe_mode.trigger()
                 app.processEvents()
                 self.assertTrue(ctrl.cfg.safe_manual_mode)
@@ -636,10 +841,24 @@ class TestStorageConfigAndOverlay(unittest.TestCase):
                 self.assertFalse(ctrl.worker.is_paused)
                 self.assertTrue(ctrl.control_window.chk_sync_live.isEnabled())
 
-                ctrl._toggle_overlay()
-                self.assertFalse(ctrl._overlay_enabled)
-                ctrl._toggle_overlay()
-                self.assertTrue(ctrl._overlay_enabled)
+                # Update notification dialog action test (skip)
+                upd_info = UpdateInfo(
+                    tag_name="v1.9.9",
+                    version="1.9.9",
+                    release_notes="Тестовое обновление",
+                    html_url="https://example.com/release",
+                    zip_url="",
+                    zip_name="",
+                    sha256_url="",
+                    published_at="2026-12-20T00:00:00Z",
+                )
+                ctrl._on_update_found(upd_info, manual=False)
+                app.processEvents()
+                self.assertIsNotNone(ctrl._update_dialog)
+                ctrl._update_dialog.btn_skip.click()
+                app.processEvents()
+                self.assertEqual(ctrl.cfg.skipped_version, "1.9.9")
+                self.assertTrue(ctrl.control_window.update_banner.isHidden())
             finally:
                 ctrl._cleanup()
                 app.processEvents()

@@ -10,6 +10,7 @@ import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -71,6 +72,7 @@ def resolve_bundled_opening_book(
 DATA_DIR = resolve_data_dir()
 LOGS_DIR = DATA_DIR / "logs"
 UPDATES_DIR = DATA_DIR / "updates"
+WEB_PROFILE_DIR = DATA_DIR / "web_profile"
 CONFIG_PATH = DATA_DIR / "config.json"
 STATS_PATH = DATA_DIR / "stats.json"
 ANALYTICS_PATH = DATA_DIR / "board_analytics.json"
@@ -79,9 +81,24 @@ OPENING_BOOK_PATH = resolve_bundled_opening_book()
 DEFAULT_GAP_RATIO = 0.097  # gap width/height relative to cell pitch (measured: 12/124 = 0.0968)
 VALID_GAME_MODES = ("auto", "snowman", "turbovik")
 VALID_THEMES = ("winter", "dark")
+VALID_SNOWFALL_INTENSITIES = ("light", "medium", "blizzard")
+DEFAULT_MAP_URL = "https://stalzone.wiki/maps"
+VALID_MAP_PRESETS = ("pda_center", "mini_tr", "mini_tl", "custom")
+
+DEFAULT_HOTKEYS: dict[str, str] = {
+    "reset_card": "F6",
+    "toggle_minimal": "F7",
+    "toggle_overlay": "F8",
+    "calibrate": "F9",
+    "toggle_panel": "F10",
+    "toggle_map": "Alt+M",
+    "toggle_map_clickthrough": "Alt+Shift+M",
+}
 
 
 def _clamp_float(val: Any, default: float, lo: float, hi: float) -> float:
+    if isinstance(val, bool):
+        return default
     try:
         f = float(val)
     except (TypeError, ValueError):
@@ -89,6 +106,64 @@ def _clamp_float(val: Any, default: float, lo: float, hi: float) -> float:
     if not math.isfinite(f):
         return default
     return max(lo, min(hi, f))
+
+
+def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
+    if isinstance(val, bool):
+        return default
+    try:
+        if isinstance(val, float):
+            if not math.isfinite(val):
+                return default
+            iv = int(round(val))
+        else:
+            iv = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, iv))
+
+
+def validate_map_url(val: Any, default: str = DEFAULT_MAP_URL) -> str:
+    """Validate an http/https URL for the interactive map overlay, returning default if invalid."""
+    if not isinstance(val, str):
+        return default
+    url = val.strip()
+    if not url or len(url) > 2048:
+        return default
+    if any(ch.isspace() or ord(ch) < 32 for ch in url):
+        return default
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return default
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return default
+    return url
+
+
+def _validate_map_rect(val: Any) -> list[int]:
+    """Validate saved [x, y, w, h] window geometry; returns empty list if invalid."""
+    if not isinstance(val, (list, tuple)) or len(val) != 4:
+        return []
+    coords: list[int] = []
+    for item in val:
+        if isinstance(item, bool):
+            return []
+        try:
+            if isinstance(item, float):
+                if not math.isfinite(item):
+                    return []
+                coords.append(int(round(item)))
+            else:
+                coords.append(int(item))
+        except (TypeError, ValueError):
+            return []
+    x, y, w, h = coords
+    if not (-16384 <= x <= 16384 and -16384 <= y <= 16384):
+        return []
+    if not (240 <= w <= 8192 and 180 <= h <= 8192):
+        return []
+    return [x, y, w, h]
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -159,15 +234,7 @@ class AppConfig:
     """Persistent application settings."""
 
     calibrations: dict[str, dict[str, Any]] = field(default_factory=dict)
-    hotkeys: dict[str, str] = field(
-        default_factory=lambda: {
-            "reset_card": "F6",
-            "toggle_minimal": "F7",
-            "toggle_overlay": "F8",
-            "calibrate": "F9",
-            "toggle_panel": "F10",
-        }
-    )
+    hotkeys: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_HOTKEYS))
     capture_fps: float = 4.5
     auto_hide: bool = True
     auto_detect_enabled: bool = True
@@ -184,6 +251,17 @@ class AppConfig:
     check_updates_on_startup: bool = True
     skipped_version: str = ""
     onboarding_completed: bool = False
+    snowfall_enabled: bool = True
+    snowfall_intensity: str = "medium"  # "light", "medium", "blizzard"
+    sleep_when_game_closed: bool = True
+    map_url: str = DEFAULT_MAP_URL
+    map_preset: str = "pda_center"  # "pda_center", "mini_tr", "mini_tl", "custom"
+    map_opacity: float = 0.90
+    map_click_through: bool = False
+    map_exclude_capture: bool = True
+    map_compact_css: bool = True
+    map_auto_unload_minutes: int = 5
+    map_rect: list[int] = field(default_factory=list)
 
     def get_calibration(self, screen_w: int, screen_h: int) -> GridCalibration | None:
         key = f"{screen_w}x{screen_h}"
@@ -236,6 +314,14 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
         theme = str(raw.get("theme", default.theme)).strip().lower()
         if theme not in VALID_THEMES:
             theme = default.theme
+        snowfall_intensity = str(raw.get("snowfall_intensity", default.snowfall_intensity)).strip().lower()
+        if snowfall_intensity not in VALID_SNOWFALL_INTENSITIES:
+            snowfall_intensity = default.snowfall_intensity
+        map_preset = str(raw.get("map_preset", default.map_preset)).strip().lower()
+        if map_preset not in VALID_MAP_PRESETS:
+            map_preset = default.map_preset
+        map_url = validate_map_url(raw.get("map_url", default.map_url), default.map_url)
+        map_rect = _validate_map_rect(raw.get("map_rect", default.map_rect))
         raw_skipped = raw.get("skipped_version", default.skipped_version)
         skipped_version = "" if raw_skipped is None else str(raw_skipped).strip()[:32]
         return AppConfig(
@@ -266,6 +352,22 @@ def load_config(path: Path = CONFIG_PATH) -> AppConfig:
             ),
             skipped_version=skipped_version,
             onboarding_completed=bool(raw.get("onboarding_completed", default.onboarding_completed)),
+            snowfall_enabled=bool(raw.get("snowfall_enabled", default.snowfall_enabled)),
+            snowfall_intensity=snowfall_intensity,
+            sleep_when_game_closed=bool(raw.get("sleep_when_game_closed", default.sleep_when_game_closed)),
+            map_url=map_url,
+            map_preset=map_preset,
+            map_opacity=_clamp_float(raw.get("map_opacity", default.map_opacity), default.map_opacity, 0.30, 1.00),
+            map_click_through=bool(raw.get("map_click_through", default.map_click_through)),
+            map_exclude_capture=bool(raw.get("map_exclude_capture", default.map_exclude_capture)),
+            map_compact_css=bool(raw.get("map_compact_css", default.map_compact_css)),
+            map_auto_unload_minutes=_clamp_int(
+                raw.get("map_auto_unload_minutes", default.map_auto_unload_minutes),
+                default.map_auto_unload_minutes,
+                0,
+                60,
+            ),
+            map_rect=map_rect,
         )
     except Exception:
         _backup_corrupt_file(path)

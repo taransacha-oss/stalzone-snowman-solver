@@ -1,86 +1,79 @@
 {
-  "": {
-    "best_move": 7,
-    "expected_clicks": 11.376
-  },
-  "7:0:0": {
-    "best_move": 9,
-    "expected_clicks": 10.657
-  },
-  "7:0:1": {
-    "best_move": 8,
-    "expected_clicks": 10.4
-  },
-  "7:1:0": {
-    "best_move": 10,
-    "expected_clicks": 9.217
-  },
-  "7:1:1": {
-    "best_move": 0,
-    "expected_clicks": 9.516
-  },
-  "0:0:0|7:1:1": {
-    "best_move": 10,
-    "expected_clicks": 8.51
-  },
-  "0:0:1|7:1:1": {
-    "best_move": 1,
-    "expected_clicks": 8.84
-  },
-  "0:1:0|7:1:1": {
-    "best_move": 9,
-    "expected_clicks": 6.286
-  },
-  "0:1:1|7:1:1": {
-    "best_move": 1,
-    "expected_clicks": 6.509
-  },
-  "19:0:0|21:0:0": {
-    "best_move": 7,
-    "expected_clicks": 10.17
-  },
-  "19:0:0|21:0:1": {
-    "best_move": 22,
-    "expected_clicks": 9.48
-  },
-  "19:0:0|21:1:0": {
-    "best_move": 7,
-    "expected_clicks": 8.49
-  },
-  "19:0:0|21:1:1": {
-    "best_move": 23,
-    "expected_clicks": 8.65
-  },
-  "19:0:0|22:1:0": {
-    "best_move": 9,
-    "expected_clicks": 8.6
-  },
-  "19:0:1|20:0:0": {
-    "best_move": 18,
-    "expected_clicks": 9.62
-  },
-  "19:0:1|20:0:1": {
-    "best_move": 26,
-    "expected_clicks": 9.27
-  },
-  "19:0:1|20:1:0": {
-    "best_move": 10,
-    "expected_clicks": 9.08
-  },
-  "19:0:1|20:1:1": {
-    "best_move": 22,
-    "expected_clicks": 9.28
-  },
-  "19:0:1|22:1:0": {
-    "best_move": 13,
-    "expected_clicks": 8.2
-  },
-  "19:1:0|22:1:0": {
-    "best_move": 8,
-    "expected_clicks": 6.69
-  },
-  "19:1:0|22:1:1": {
-    "best_move": 29,
-    "expected_clicks": 6.698
-  }
+  "": {"best_move": 7, "expected_clicks": 11.381, "runner_up": 10},
+  "7:0:0": {"best_move": 9, "expected_clicks": 10.621, "runner_up": 11},
+  "7:0:1": {"best_move": 8, "expected_clicks": 10.438, "runner_up": 13},
+  "7:1:0": {"best_move": 10, "expected_clicks": 9.216, "runner_up": 21},
+  "7:1:1": {"best_move": 0, "expected_clicks": 9.654, "runner_up": 2},
+  "0:0:0|7:1:1": {"best_move": 8, "expected_clicks": 8.635, "runner_up": 13},
+  "0:0:1|7:1:1": {"best_move": 1, "expected_clicks": 9.005, "runner_up": 6},
+  "0:1:0|7:1:1": {"best_move": 8, "expected_clicks": 6.327, "runner_up": 13},
+  "0:1:1|7:1:1": {"best_move": 1, "expected_clicks": 6.528, "runner_up": 6},
+  "19:0:0|21:0:0": {"best_move": 7, "expected_clicks": 9.988, "runner_up": 9},
+  "19:0:0|21:0:1": {"best_move": 22, "expected_clicks": 9.628, "runner_up": 15},
+  "19:0:0|21:1:0": {"best_move": 7, "expected_clicks": 8.45, "runner_up": 11},
+  "19:0:0|21:1:1": {"best_move": 23, "expected_clicks": 8.658, "runner_up": 9},
+  "19:0:0|22:1:0": {"best_move": 9, "expected_clicks": 8.509, "runner_up": 8},
+  "19:0:1|20:0:0": {"best_move": 18, "expected_clicks": 9.811, "runner_up": 13},
+  "19:0:1|20:0:1": {"best_move": 26, "expected_clicks": 9.239, "runner_up": 13},
+  "19:0:1|20:1:0": {"best_move": 10, "expected_clicks": 9.078, "runner_up": 16},
+  "19:0:1|20:1:1": {"best_move": 22, "expected_clicks": 8.758, "runner_up": 8},
+  "19:0:1|22:1:0": {"best_move": 13, "expected_clicks": 8.303, "runner_up": 25},
+  "19:1:0|22:1:0": {"best_move": 8, "expected_clicks": 6.787, "runner_up": 9},
+  "19:1:0|22:1:1": {"best_move": 15, "expected_clicks": 6.605, "runner_up": 27},
+  "0:0:0|7:1:1|8:0:1": {"best_move": 13, "expected_clicks": 8.017},
+  "0:0:0|7:1:1|8:1:1": {"best_move": 16, "expected_clicks": 7.283, "runner_up": 10},
+  "0:0:1|1:0:1|7:1:1": {"best_move": 6, "expected_clicks": 8.55},
+  "0:0:1|1:1:1|7:1:1": {"best_move": 9, "expected_clicks": 7.5, "runner_up": 10},
+  "0:1:0|7:1:1|8:0:1": {"best_move": 13, "expected_clicks": 5.75},
+  "0:1:0|7:1:1|8:1:1": {"best_move": 10, "expected_clicks": 4.92, "runner_up": 15},
+  "0:1:1|1:0:1|7:1:1": {"best_move": 6, "expected_clicks": 6.0},
+  "0:1:1|1:1:1|7:1:1": {"best_move": 9, "expected_clicks": 5.074, "runner_up": 10},
+  "10:0:0|19:0:1|20:1:0": {"best_move": 1, "expected_clicks": 8.5, "runner_up": 6},
+  "10:0:0|20:0:0|22:0:0": {"best_move": 8, "expected_clicks": 9.683, "runner_up": 13},
+  "10:0:0|20:1:0|22:0:0": {"best_move": 1, "expected_clicks": 8.1, "runner_up": 6},
+  "10:0:1|19:0:1|20:1:0": {"best_move": 16, "expected_clicks": 7.967, "runner_up": 9},
+  "10:0:1|20:0:0|22:0:0": {"best_move": 9, "expected_clicks": 8.633, "runner_up": 11},
+  "10:0:1|20:1:0|22:0:0": {"best_move": 9, "expected_clicks": 6.95, "runner_up": 11},
+  "10:1:0|19:0:1|20:1:0": {"best_move": 6, "expected_clicks": 6.65, "runner_up": 1},
+  "10:1:0|20:0:0|22:0:0": {"best_move": 1, "expected_clicks": 8.217, "runner_up": 6},
+  "10:1:0|20:1:0|22:0:0": {"best_move": 2, "expected_clicks": 6.367, "runner_up": 1},
+  "10:1:1|19:0:1|20:1:0": {"best_move": 3, "expected_clicks": 6.767, "runner_up": 17},
+  "10:1:1|20:0:0|22:0:0": {"best_move": 7, "expected_clicks": 8.433, "runner_up": 8},
+  "10:1:1|20:1:0|22:0:0": {"best_move": 8, "expected_clicks": 6.259, "runner_up": 11},
+  "13:0:0|19:0:1|22:1:0": {"best_move": 25, "expected_clicks": 8.0, "runner_up": 9},
+  "13:0:1|19:0:1|22:1:0": {"best_move": 14, "expected_clicks": 6.5, "runner_up": 20},
+  "13:1:0|19:0:1|22:1:0": {"best_move": 3, "expected_clicks": 6.683, "runner_up": 9},
+  "13:1:1|19:0:1|22:1:0": {"best_move": 1, "expected_clicks": 6.267, "runner_up": 7},
+  "14:0:0|19:1:1|22:1:0": {"best_move": 12, "expected_clicks": 5.629, "runner_up": 26},
+  "14:0:1|19:1:1|22:1:0": {"best_move": 12, "expected_clicks": 5.936, "runner_up": 26},
+  "14:1:0|19:1:1|22:1:0": {"best_move": 18, "expected_clicks": 1.5, "runner_up": 25},
+  "14:1:1|19:1:1|22:1:0": {"best_move": 13, "expected_clicks": 1.5, "runner_up": 20},
+  "18:0:0|19:0:1|20:0:0": {"best_move": 3, "expected_clicks": 8.8, "runner_up": 4},
+  "18:0:0|20:1:1|22:0:0": {"best_move": 26, "expected_clicks": 7.683, "runner_up": 14},
+  "18:0:1|19:0:1|20:0:0": {"best_move": 12, "expected_clicks": 8.65, "runner_up": 13},
+  "18:0:1|20:1:1|22:0:0": {"best_move": 19, "expected_clicks": 8.033, "runner_up": 8},
+  "18:1:0|19:0:1|20:0:0": {"best_move": 10, "expected_clicks": 8.867, "runner_up": 16},
+  "18:1:0|20:1:1|22:0:0": {"best_move": 8, "expected_clicks": 5.811, "runner_up": 14},
+  "18:1:1|19:0:1|20:0:0": {"best_move": 12, "expected_clicks": 8.967, "runner_up": 24},
+  "18:1:1|20:1:1|22:0:0": {"best_move": 19, "expected_clicks": 5.538, "runner_up": 8},
+  "19:0:0|20:0:1|22:0:0": {"best_move": 14, "expected_clicks": 8.8, "runner_up": 26},
+  "19:0:0|21:0:1|22:0:1": {"best_move": 27, "expected_clicks": 8.4, "runner_up": 15},
+  "19:0:0|21:0:1|22:1:0": {"best_move": 8, "expected_clicks": 8.583, "runner_up": 9},
+  "19:0:0|21:0:1|22:1:1": {"best_move": 15, "expected_clicks": 8.617, "runner_up": 10},
+  "19:0:0|21:1:1|22:0:1": {"best_move": 27, "expected_clicks": 7.717, "runner_up": 15},
+  "19:0:1|20:0:1|26:0:0": {"best_move": 18, "expected_clicks": 8.8, "runner_up": 21},
+  "19:0:1|20:0:1|26:0:1": {"best_move": 14, "expected_clicks": 8.133, "runner_up": 21},
+  "19:0:1|20:0:1|26:1:0": {"best_move": 13, "expected_clicks": 7.5, "runner_up": 18},
+  "19:0:1|20:0:1|26:1:1": {"best_move": 25, "expected_clicks": 8.083, "runner_up": 13},
+  "19:0:1|20:1:1|22:0:1": {"best_move": 21, "expected_clicks": 8.083, "runner_up": 16},
+  "19:0:1|20:1:1|22:1:0": {"best_move": 14, "expected_clicks": 6.023, "runner_up": 26},
+  "19:0:1|20:1:1|22:1:1": {"best_move": 21, "expected_clicks": 5.969, "runner_up": 17},
+  "7:0:0|10:1:0|21:0:0": {"best_move": 24, "expected_clicks": 7.55, "runner_up": 29},
+  "7:0:0|10:1:0|21:0:1": {"best_move": 20, "expected_clicks": 7.917, "runner_up": 27},
+  "7:0:0|10:1:0|21:1:0": {"best_move": 25, "expected_clicks": 6.017, "runner_up": 18},
+  "7:0:0|10:1:0|21:1:1": {"best_move": 19, "expected_clicks": 6.417, "runner_up": 28},
+  "7:1:0|10:1:0|20:0:0": {"best_move": 28, "expected_clicks": 6.317, "runner_up": 23},
+  "7:1:0|10:1:0|20:0:1": {"best_move": 21, "expected_clicks": 5.533, "runner_up": 26},
+  "7:1:0|10:1:0|20:1:0": {"best_move": 28, "expected_clicks": 4.067, "runner_up": 23},
+  "7:1:0|10:1:0|20:1:1": {"best_move": 25, "expected_clicks": 2.5, "runner_up": 27}
 }

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 APP_NAME = "Stalzone Snowman Solver"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.0"
 GITHUB_OWNER = "taransacha-oss"
 GITHUB_REPO = "taransacha-oss/stalzone-snowman-solver"
 REPO_URL = "https://github.com/taransacha-oss/stalzone-snowman-solver"

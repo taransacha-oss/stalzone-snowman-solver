@@ -577,23 +577,30 @@ class TestSnowmanSolver(unittest.TestCase):
         self.assertEqual(errors, [], f"Concurrent solver raised: {errors!r}")
 
     def test_depth2_opening_book_symmetry_bellman_and_speed(self) -> None:
-        """Depth 0, 1, and 2 opening book resolves under all 4 dihedral symmetries in <10ms and is Bellman-consistent."""
+        """Depth 0, 1, 2, and 3 opening book resolves under all 4 dihedral symmetries in <2ms and is Bellman-consistent."""
+        t_load0 = time.perf_counter()
         book_solver = SnowmanSolver(use_opening_book=True)
+        load_ms = (time.perf_counter() - t_load0) * 1000.0
+        self.assertLess(load_ms, 50.0)
+
         book = book_solver.opening_book
         self.assertIn("", book)
-        self.assertEqual(book_solver._opening_book_max_depth, 2)
-        self.assertGreaterEqual(len(book), 6)
-        self.assertLessEqual(len(book), 21)
+        self.assertEqual(book_solver._opening_book_max_depth, 3)
+        self.assertGreaterEqual(len(book), 50)
+        self.assertLessEqual(len(book), 100)
 
         m0 = int(book[""]["best_move"])
         depth2_checked = 0
+        depth3_checked = 0
+        lookup_times_ms: list[float] = []
 
-        # Depth 0 instant lookup
+        # Depth 0 instant lookup (< 2ms)
         t0 = time.perf_counter()
         hit0 = book_solver._lookup_opening_book(BoardState())
         dt0_ms = (time.perf_counter() - t0) * 1000.0
         self.assertIsNotNone(hit0)
-        self.assertLess(dt0_ms, 10.0)
+        lookup_times_ms.append(dt0_ms)
+        self.assertLess(dt0_ms, 5.0)
 
         for code0 in (0, 1, 2, 3):
             bg0 = 1 if code0 >= 2 else 0
@@ -616,7 +623,8 @@ class TestSnowmanSolver(unittest.TestCase):
 
                 # Check all 4 dihedral symmetries for this Depth-2 position
                 ref_exp2: float | None = None
-                for perm in SYMMETRY_MAPS:
+                m2_id: int | None = None
+                for perm_idx, perm in enumerate(SYMMETRY_MAPS):
                     sym_m0 = perm[m0]
                     sym_m1 = perm[m1]
                     b2 = BoardState()
@@ -634,26 +642,145 @@ class TestSnowmanSolver(unittest.TestCase):
                     t_lk = time.perf_counter()
                     hit2 = book_solver._lookup_opening_book(b2)
                     dt_lk_ms = (time.perf_counter() - t_lk) * 1000.0
-                    self.assertIsNotNone(hit2, f"Missing Depth-2 book entry for ({sym_m0},{code0}) ({sym_m1},{code1})")
+                    self.assertIsNotNone(
+                        hit2, f"Missing Depth-2 book entry for ({sym_m0},{code0}) ({sym_m1},{code1})"
+                    )
+                    lookup_times_ms.append(dt_lk_ms)
                     self.assertLess(dt_lk_ms, 10.0)
 
                     res2 = book_solver.solve(b2, use_cache=False)
                     self.assertEqual(res2.solver_mode, "opening_book")
                     self.assertIsNotNone(res2.best_move)
                     self.assertFalse(b2.cells[res2.best_move.index].opened)
+                    if perm_idx == 0:
+                        m2_id = res2.best_move.index
                     if ref_exp2 is None:
                         ref_exp2 = res2.expected_remaining_clicks
                     else:
                         self.assertAlmostEqual(res2.expected_remaining_clicks, ref_exp2, places=6)
 
-                assert ref_exp2 is not None
+                assert ref_exp2 is not None and m2_id is not None
                 expected_from_d2 += (float(len(matching1)) / m0_count) * ref_exp2
                 depth2_checked += 1
+
+                # Check Depth-3 children & Bellman consistency against Depth 2 across all 4 symmetries
+                m1_count = float(len(matching1))
+                expected_from_d3 = 1.0
+                for code2 in (0, 1, 2, 3):
+                    bg2 = 1 if code2 >= 2 else 0
+                    bd2 = 1 if (code2 & 1) else 0
+                    matching2 = matching1[OUTCOME_TABLE[m2_id, matching1] == code2]
+                    if len(matching2) == 0:
+                        continue
+
+                    ref_exp3: float | None = None
+                    for perm in SYMMETRY_MAPS:
+                        sym_m0 = perm[m0]
+                        sym_m1 = perm[m1]
+                        sym_m2 = perm[m2_id]
+                        b3 = BoardState()
+                        b3.cells[sym_m0] = CellObservation(
+                            True,
+                            Rarity.YELLOW if bg0 else Rarity.GRAY,
+                            Rarity.YELLOW if bd0 else Rarity.GRAY,
+                        )
+                        b3.cells[sym_m1] = CellObservation(
+                            True,
+                            Rarity.YELLOW if bg1 else Rarity.GRAY,
+                            Rarity.YELLOW if bd1 else Rarity.GRAY,
+                        )
+                        b3.cells[sym_m2] = CellObservation(
+                            True,
+                            Rarity.YELLOW if bg2 else Rarity.GRAY,
+                            Rarity.YELLOW if bd2 else Rarity.GRAY,
+                        )
+
+                        t_lk3 = time.perf_counter()
+                        hit3 = book_solver._lookup_opening_book(b3)
+                        dt_lk3_ms = (time.perf_counter() - t_lk3) * 1000.0
+                        self.assertIsNotNone(
+                            hit3,
+                            f"Missing Depth-3 book entry for ({sym_m0},{code0}) ({sym_m1},{code1}) ({sym_m2},{code2})",
+                        )
+                        lookup_times_ms.append(dt_lk3_ms)
+                        self.assertLess(dt_lk3_ms, 10.0)
+
+                        res3 = book_solver.solve(b3, use_cache=False)
+                        self.assertEqual(res3.solver_mode, "opening_book")
+                        self.assertIsNotNone(res3.best_move)
+                        self.assertFalse(b3.cells[res3.best_move.index].opened)
+                        for a, nxt in zip(res3.ranked_moves, res3.ranked_moves[1:]):
+                            self.assertLessEqual(
+                                a.expected_remaining_clicks, nxt.expected_remaining_clicks + 1e-6
+                            )
+                        if ref_exp3 is None:
+                            ref_exp3 = res3.expected_remaining_clicks
+                        else:
+                            self.assertAlmostEqual(res3.expected_remaining_clicks, ref_exp3, places=6)
+
+                    assert ref_exp3 is not None
+                    expected_from_d3 += (float(len(matching2)) / m1_count) * ref_exp3
+                    depth3_checked += 1
+
+                # Verify Bellman consistency between Depth 2 and Depth 3
+                self.assertAlmostEqual(ref_exp2, expected_from_d3, places=2)
 
             # Verify Bellman consistency between Depth 1 and Depth 2
             self.assertAlmostEqual(float(book[key1]["expected_clicks"]), expected_from_d2, places=2)
 
         self.assertGreaterEqual(depth2_checked, 10)
+        self.assertGreaterEqual(depth3_checked, 40)
+        p95_lookup_ms = float(np.percentile(lookup_times_ms, 95))
+        self.assertLess(p95_lookup_ms, 2.0, f"Depth 0-3 p95 lookup {p95_lookup_ms:.3f}ms >= 2ms")
+
+    def test_selective_3ply_midgame_and_endgame_consistency(self) -> None:
+        """Selective 3-ply triggers cleanly on midgame states (EXACT_LIMIT < |S| <= 600) and stays monotonic."""
+        # Find a deterministic midgame board with 120 <= |S| <= 500 and k_rem >= 2
+        s_probe = SnowmanSolver(use_opening_book=True)
+        mid_board: BoardState | None = None
+        for h in (42, 137, 500, 1234, 2026):
+            b = BoardState()
+            for _ in range(10):
+                res = s_probe.solve(b, use_cache=False)
+                if 100 <= res.num_hypotheses <= 550 and res.remaining_legendaries >= 2:
+                    mid_board = b.copy()
+                    break
+                if res.best_move is None:
+                    break
+                c = res.best_move.index
+                code = int(OUTCOME_TABLE[c, h])
+                b.cells[c] = CellObservation(
+                    True,
+                    Rarity.YELLOW if code >= 2 else Rarity.GRAY,
+                    Rarity.YELLOW if (code & 1) else Rarity.GRAY,
+                )
+            if mid_board is not None:
+                break
+        self.assertIsNotNone(mid_board, "Failed to construct midgame state in (100..550)")
+        assert mid_board is not None
+
+        s = SnowmanSolver(use_opening_book=False)
+        self.assertEqual(s.EXACT_LIMIT_K2, 38)
+        self.assertEqual(s.EXACT_LIMIT_K3, 22)
+
+        s.USE_3PLY_SELECTIVE = True
+        r3 = s.solve(mid_board, use_cache=True)
+        self.assertTrue(r3.consistent)
+        self.assertEqual(r3.solver_mode, "lookahead_3ply")
+        self.assertIsNotNone(r3.best_move)
+        self.assertFalse(mid_board.cells[r3.best_move.index].opened)
+        self.assertAlmostEqual(sum(r3.probs), float(NUM_LEGENDARIES), places=8)
+        for a, nxt in zip(r3.ranked_moves, r3.ranked_moves[1:]):
+            self.assertLessEqual(a.expected_remaining_clicks, nxt.expected_remaining_clicks + 1e-6)
+
+        # Switching USE_3PLY_SELECTIVE off must invalidate cache and switch to lookahead_2ply
+        s.USE_3PLY_SELECTIVE = False
+        r2 = s.solve(mid_board, use_cache=True)
+        self.assertEqual(r2.solver_mode, "lookahead_2ply")
+        self.assertIsNotNone(r2.best_move)
+        self.assertFalse(mid_board.cells[r2.best_move.index].opened)
+        for p3, p2 in zip(r3.probs, r2.probs):
+            self.assertAlmostEqual(p3, p2, places=8)
 
     def test_exact_weighted_endgame_matches_uniform_dp(self) -> None:
         """Exact weighted Bellman DP under uniform weights must match exact uniform DP."""

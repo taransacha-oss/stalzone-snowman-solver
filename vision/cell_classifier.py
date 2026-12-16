@@ -113,9 +113,17 @@ class CellClassifier:
 
         lr_spread = max(abs(float(med_tl[1] - med_tr[1])), abs(float(med_tl[2] - med_tr[2])))
         tb_s_spread = max(abs(float(med_tl[1] - med_bl[1])), abs(float(med_tr[1] - med_bl[1])))
+        # Also compute HSV chroma (S * V / 255) spread: darkening or raising contrast inflates
+        # raw S inversely with V on real tiles even while chroma stays nearly uniform, whereas
+        # slate-gray tooltip occlusion creates a genuine drop in both min(S) and chroma.
+        c_tl_chr = float(med_tl[1]) * float(med_tl[2]) / 255.0
+        c_tr_chr = float(med_tr[1]) * float(med_tr[2]) / 255.0
+        c_bl_chr = float(med_bl[1]) * float(med_bl[2]) / 255.0
+        tb_c_spread = max(abs(c_tl_chr - c_bl_chr), abs(c_tr_chr - c_bl_chr))
         meds_s = [float(med_tl[1]), float(med_tr[1]), float(med_bl[1])]
         meds_v = [float(med_tl[2]), float(med_tr[2]), float(med_bl[2])]
-        spread = max(max(meds_s) - min(meds_s), max(meds_v) - min(meds_v))
+        min_corner_s = min(meds_s)
+        spread = max(max(meds_s) - min_corner_s, max(meds_v) - min(meds_v))
 
         hue_disagree = False
         corner_meds = (med_tl, med_tr, med_bl)
@@ -126,7 +134,8 @@ class CellClassifier:
                         hue_disagree = True
                         break
 
-        if lr_spread > 48.0 or tb_s_spread > 68.0 or hue_disagree:
+        tb_s_occluded = tb_s_spread > 68.0 and (min_corner_s < 85.0 or tb_c_spread > 28.0)
+        if lr_spread > 50.0 or tb_s_occluded or hue_disagree:
             return CellDebugInfo(
                 observation=CellObservation(opened=False, occluded=True, confidence=0.12),
                 bg_hsv=(bg_h, bg_s, bg_v),
@@ -137,43 +146,47 @@ class CellClassifier:
             )
 
         # Classify background: Unopened Blue vs Opened (Yellow / Red / Gray) vs Occluded/Invalid
-        looks_unopened_blue = 106.0 <= bg_h <= 136.0 and (
-            (bg_s >= 72.0 and 28.0 <= bg_v <= 165.0)
-            or (bg_s >= 55.0 and 100.0 <= bg_v <= 185.0)  # White-alpha hovered unopened tile
+        looks_unopened_blue = 104.0 <= bg_h <= 138.0 and (
+            (bg_s >= 72.0 and 20.0 <= bg_v <= 185.0)
+            or (bg_s >= 52.0 and 95.0 <= bg_v <= 205.0)  # White-alpha hovered unopened tile
         )
         if looks_unopened_blue:
             # Verify the characteristic brighter blue bezel around real unopened lottery tiles
             # (prevents false positives on flat dark-blue backgrounds such as the Rules screen).
             bezel_v, bezel_h, bezel_s = self._measure_unopened_bezel(hsv_img, x0, y0, x1, y1, cw, ch)
-            min_bezel_delta = 14.0 if bg_v >= 105.0 else 18.0
-            min_bezel_s = 65.0 if bg_v >= 105.0 else 82.0
+            min_bezel_delta = 12.0 if bg_v >= 100.0 else 15.0
+            min_bezel_s = 60.0 if bg_v >= 100.0 else 74.0
             has_blue_bezel = (
                 (bezel_v - bg_v) >= min_bezel_delta
-                and 104.0 <= bezel_h <= 138.0
+                and 102.0 <= bezel_h <= 140.0
                 and bezel_s >= min_bezel_s
             )
-            conf = 0.95 if (has_blue_bezel and lr_spread < 28.0) else (0.76 if has_blue_bezel else 0.15)
-            return CellDebugInfo(
-                observation=CellObservation(
-                    opened=False,
-                    bg=Rarity.UNKNOWN,
-                    border=Rarity.UNKNOWN,
-                    confidence=conf,
-                    occluded=(not has_blue_bezel),
-                ),
-                bg_hsv=(bg_h, bg_s, bg_v),
-                border_counts=(0, 0, 0),
-                border_mean_v=bezel_v,
-                corner_spread=spread,
-                valid_lottery_cell=has_blue_bezel,
-            )
+            if has_blue_bezel or bg_s >= 88.0:
+                conf = 0.95 if (has_blue_bezel and lr_spread < 28.0) else (0.76 if has_blue_bezel else 0.15)
+                return CellDebugInfo(
+                    observation=CellObservation(
+                        opened=False,
+                        bg=Rarity.UNKNOWN,
+                        border=Rarity.UNKNOWN,
+                        confidence=conf,
+                        occluded=(not has_blue_bezel),
+                    ),
+                    bg_hsv=(bg_h, bg_s, bg_v),
+                    border_counts=(0, 0, 0),
+                    border_mean_v=bezel_v,
+                    corner_spread=spread,
+                    valid_lottery_cell=has_blue_bezel,
+                )
+            # Moderate cool saturation (72 <= S < 88) without a blue bezel can be a dark/cool-filtered
+            # opened GRAY tile (e.g. -25 brightness or NVIDIA Freestyle cool tint); fall through to
+            # dashed-border verification which rejects flat non-lottery UI cleanly.
 
         bg_rarity: Rarity | None = None
-        if 8.5 <= bg_h <= 30.0 and bg_s >= 72.0 and 38.0 <= bg_v <= 215.0:
+        if 8.5 <= bg_h <= 32.0 and bg_s >= 84.0 and 30.0 <= bg_v <= 232.0:
             bg_rarity = Rarity.YELLOW
-        elif (bg_h <= 8.5 or bg_h >= 158.0) and bg_s >= 58.0 and 32.0 <= bg_v <= 195.0:
+        elif (bg_h <= 8.5 or bg_h >= 156.0) and bg_s >= 56.0 and 24.0 <= bg_v <= 215.0:
             bg_rarity = Rarity.RED
-        elif bg_s < 66.0 and 24.0 <= bg_v <= 160.0:
+        elif bg_s < 84.0 and 18.0 <= bg_v <= 185.0:
             bg_rarity = Rarity.GRAY
 
         if bg_rarity is None:
@@ -191,7 +204,7 @@ class CellClassifier:
             hsv_img, x0, y0, x1, y1, cw, ch
         )
 
-        if border_rarity == Rarity.UNKNOWN or bd_mean_v < 90.0 or bright_sides < 3:
+        if border_rarity == Rarity.UNKNOWN or bd_mean_v < 78.0 or bright_sides < 3:
             # Looks like an opened background color, but lacks the crisp dashed border
             # (could be non-lottery UI, tooltip, or mid-animation fade-in)
             return CellDebugInfo(
@@ -325,23 +338,38 @@ class CellClassifier:
 
         px = np.concatenate(ridge_strips, axis=0)
         mean_v = float(np.mean(peak_vs)) if peak_vs else 0.0
-        bright_sides = sum(1 for pv in peak_vs if pv >= 85.0)
+        bright_sides = sum(1 for pv in peak_vs if pv >= 74.0)
 
         h = px[:, 0]
         s = px[:, 1]
         v = px[:, 2]
 
-        # Isolate bright dash pixels (top 50% of ridge V, >= 98) so dimmer background gaps
-        # between dashes never outvote the actual dashes on small windows or heavy JPEG.
-        v_floor = max(98.0, float(np.percentile(v, 50)))
+        # Isolate crisp bright dash pixels (top 40% of ridge V, >= 86) so dimmer gaps between
+        # dashes never outvote the dashes under dark gamma, JPEG, or cool/warm color filters.
+        v_floor = max(86.0, float(np.percentile(v, 60)))
 
-        # Count crisp dash pixels in each of the 3 rarity colors (H=10 belongs to orange-yellow dashes)
-        n_yellow = int(np.count_nonzero((h >= 10) & (h <= 36) & (s >= 65) & (v >= v_floor)))
-        n_red = int(np.count_nonzero(((h <= 9) | (h >= 156)) & (s >= 58) & (v >= v_floor)))
-        n_gray = int(np.count_nonzero((s < 52) & (v >= v_floor)))
+        # Count crisp dash pixels in each of the 3 rarity colors:
+        # - Warm Night Light shifts neutral gray dashes into H=11..21 with S~52..78 while pushing
+        #   true yellow dashes to S~180+. Requiring S>=84 in H=10..21 and S>=60 in golden H=22..36
+        #   preserves 100% separation under both warm Night Light and cool Freestyle filters.
+        is_yellow = (
+            (((h >= 10) & (h <= 21) & (s >= 84)) | ((h >= 22) & (h <= 36) & (s >= 60)))
+            & (v >= v_floor)
+        )
+        is_red = ((h <= 9) | (h >= 156)) & (s >= 64) & (v >= v_floor)
+        is_gray = (
+            ((s < 64) | ((h >= 11) & (h <= 21) & (s < 80)))
+            & (~is_yellow)
+            & (~is_red)
+            & (v >= v_floor)
+        )
+
+        n_yellow = int(np.count_nonzero(is_yellow))
+        n_red = int(np.count_nonzero(is_red))
+        n_gray = int(np.count_nonzero(is_gray))
 
         total_matched = n_yellow + n_red + n_gray
-        if total_matched < max(8, int(len(px) * 0.12)):
+        if total_matched < max(8, int(len(px) * 0.10)):
             return Rarity.UNKNOWN, (n_yellow, n_red, n_gray), mean_v, 0.0, bright_sides
 
         counts = [(n_yellow, Rarity.YELLOW), (n_red, Rarity.RED), (n_gray, Rarity.GRAY)]

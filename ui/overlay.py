@@ -28,12 +28,20 @@ from ui.win32_utils import (
 )
 from vision.grid_detector import compute_cell_rects
 
-HEADER_PAD_LOGICAL = 52  # Logical pixels reserved above grid for the compact status pill
+HEADER_PAD_LOGICAL = 52  # Logical pixels reserved above grid for the compact status bar
 SIDE_PAD_LOGICAL = 18
 # Legacy aliases (at 100% DPI logical == physical)
 HEADER_PAD_PX = HEADER_PAD_LOGICAL
 SIDE_PAD_PX = SIDE_PAD_LOGICAL
 CHROMA_COLOR = QColor(*OVERLAY_CHROMA_RGB)
+
+# Restrained Tactical PDA HUD palette (all 100% opaque to keep zero AA chroma fringe)
+HUD_GOLD_PRIMARY = QColor(245, 185, 66)  # #f5b942 - #1 best move & legendaries
+HUD_GOLD_OUTER = QColor(217, 154, 43)    # #d99a2b
+HUD_STEEL_PRIMARY = QColor(77, 136, 196) # #4d88c4 - active status / scan / #2
+HUD_STEEL_BRIGHT = QColor(116, 174, 232) # #74aee8 - high-contrast steel text
+HUD_OK_GREEN = QColor(60, 163, 116)      # #3ca374 - completed board
+HUD_WARN_RED = QColor(200, 75, 75)       # #c84b4b - conflict warning
 
 
 def compute_overlay_geometry(
@@ -46,7 +54,7 @@ def compute_overlay_geometry(
     `(origin_phys_x, origin_phys_y)` for an overlay covering `cal` plus DPI-scaled pill padding.
 
     Supports arbitrary Windows DPI scales (1.0 / 1.25 / 1.5 / 2.0) and negative multi-monitor
-    coordinates cleanly without clipping the header pill or drifting cell alignment.
+    coordinates cleanly without clipping the header bar or drifting cell alignment.
     """
     scale = max(1.0, float(dpr))
     mon_x, mon_y, _mon_w, _mon_h = mon_phys_rect
@@ -87,7 +95,7 @@ class LotteryOverlay(QWidget):
             | Qt.WindowType.WindowTransparentForInput
             | Qt.WindowType.WindowDoesNotAcceptFocus
         )
-        # NOTE: Do NOT enable WA_TranslucentBackground here; Win32 LWA_COLORKEY is used instead
+        # CRITICAL: NEVER enable WA_TranslucentBackground here; Win32 LWA_COLORKEY is used
         # so SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) succeeds cleanly on Windows 10/11.
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
@@ -245,7 +253,6 @@ class LotteryOverlay(QWidget):
         if g.x() != lx or g.y() != ly or g.width() != lw or g.height() != lh:
             self.setGeometry(lx, ly, lw, lh)
             if self.isVisible():
-                # Ensure layered/capture-exclusion flags survive cross-monitor or geometry moves
                 hwnd = int(self.winId())
                 if get_window_display_affinity(hwnd) != WDA_EXCLUDEFROMCAPTURE:
                     self._apply_win32_flags()
@@ -287,9 +294,9 @@ class LotteryOverlay(QWidget):
         ]
 
         res = self._result
-        phase = 0.5 + 0.5 * math.sin(time.monotonic() * 6.0)  # smooth 0..1 pulse
+        phase = 0.5 + 0.5 * math.sin(time.monotonic() * 5.0)  # calm 0..1 pulse
 
-        # 1. Draw compact floating status pill above grid (Tactical Full mode, or on warning/complete)
+        # 1. Draw compact floating tactical status bar above grid
         if (not self._minimal_mode) or self._conflict_warning or (res and res.remaining_legendaries == 0):
             grid_left = (cal.x - origin_phys_x) / dpr
             grid_top = (cal.y - origin_phys_y) / dpr
@@ -354,21 +361,20 @@ class LotteryOverlay(QWidget):
         pill_rect = QRectF(round(grid_left), round(pill_y), round(grid_w), pill_h)
 
         # All colors directly touching CHROMA_COLOR MUST be 100% opaque (alpha=255)
-        # so pixels never alpha-blend with RGB(1,2,3); Win32 LWA_ALPHA provides uniform translucency.
         mode_tag = "Турбовик ×10" if self._game_mode == "turbovik" else "Снеговик ×1"
         cost_mult = 10 if self._game_mode == "turbovik" else 1
 
         if self._conflict_warning or (res is not None and not res.consistent):
-            accent = QColor(255, 168, 40)
-            left_text = "⚠ Несогласованное поле — убери курсор или [F10] Ручная правка / [F6] Сброс"
+            accent = HUD_WARN_RED
+            left_text = "НЕСОГЛАСОВАНО — убери курсор или [F10] Ручная правка / [F6] Сброс"
             right_text = mode_tag
         elif res is not None and res.remaining_legendaries == 0:
-            accent = QColor(52, 235, 152)
+            accent = HUD_OK_GREEN
             clicks = self._board.opened_count
-            left_text = f"✓ ВСЕ 4 КЕЙСА НАЙДЕНЫ!  ·  {mode_tag}"
+            left_text = f"ВСЕ 4 КЕЙСА НАЙДЕНЫ  ·  {mode_tag}"
             right_text = "Жду новую карту..." if clicks >= 28 else f"Ходов: {clicks} ({clicks * cost_mult} уг.)"
         elif res is not None:
-            accent = QColor(45, 224, 245)
+            accent = HUD_STEEL_PRIMARY
             exp_rem = res.expected_remaining_clicks
             exp_coals = exp_rem * cost_mult
             left_text = (
@@ -378,12 +384,12 @@ class LotteryOverlay(QWidget):
             )
             right_text = self._hotkeys_hint
         else:
-            accent = QColor(120, 160, 220)
+            accent = HUD_STEEL_PRIMARY
             left_text = f"Ожидание поля...  ·  {mode_tag}"
             right_text = self._hotkeys_hint
 
-        # Crisp opaque pill (no rounded-path AA fringe against chroma-key)
-        pill_bg = QColor(12, 23, 48) if self._theme == "winter" else QColor(20, 24, 34)
+        # Crisp opaque matte dark-steel status bar (zero AA fringe against chroma-key)
+        pill_bg = QColor(20, 25, 35) if self._theme == "winter" else QColor(24, 28, 36)
         painter.setBrush(pill_bg)
         painter.setPen(QPen(accent, 2.0))
         painter.drawRect(pill_rect)
@@ -401,7 +407,7 @@ class LotteryOverlay(QWidget):
         elided_left = fm_l.elidedText(left_text, Qt.TextElideMode.ElideRight, avail_left)
 
         painter.setFont(font)
-        painter.setPen(QColor(240, 246, 255))
+        painter.setPen(QColor(230, 236, 245))
         painter.drawText(
             pill_rect.adjusted(12, 0, -12, 0),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
@@ -410,7 +416,7 @@ class LotteryOverlay(QWidget):
 
         if show_right:
             painter.setFont(font_r)
-            painter.setPen(QColor(168, 190, 222))
+            painter.setPen(QColor(133, 146, 166))
             painter.drawText(
                 pill_rect.adjusted(12, 0, -12, 0),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
@@ -419,23 +425,23 @@ class LotteryOverlay(QWidget):
 
     def _draw_best_cell(self, painter: QPainter, rect: QRectF, move, phase: float) -> None:
         if move.is_guaranteed:
-            primary = QColor(255, 212, 48)
-            outer_col = QColor(255, 178, 20)
-            label = "★ 100%"
-            text_color = QColor(20, 14, 0)
+            primary = HUD_GOLD_PRIMARY
+            outer_col = HUD_GOLD_OUTER
+            label = "100% КЕЙС"
+            text_color = QColor(13, 17, 23)
         elif move.is_probe:
-            primary = QColor(0, 232, 255)
-            outer_col = QColor(0, 168, 220)
+            primary = HUD_STEEL_BRIGHT
+            outer_col = HUD_STEEL_PRIMARY
             label = "#1 СКАН"
-            text_color = QColor(0, 18, 26)
+            text_color = QColor(13, 17, 23)
         else:
-            primary = QColor(36, 245, 165)
-            outer_col = QColor(16, 185, 128)
+            primary = HUD_GOLD_PRIMARY
+            outer_col = HUD_GOLD_OUTER
             label = f"#1 · {int(round(move.prob_yellow * 100))}%"
-            text_color = QColor(0, 22, 12)
+            text_color = QColor(13, 17, 23)
 
-        # Pulsing outer frame (keeps cell interior 100% pure chroma-transparent!)
-        expand = 2.0 + 2.5 * phase
+        # Calm pulsing outer frame (keeps cell interior 100% pure chroma-transparent!)
+        expand = 2.0 + 2.0 * phase
         outer_rect = rect.adjusted(-expand, -expand, expand, expand)
         painter.setPen(QPen(outer_col, 2.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -445,7 +451,7 @@ class LotteryOverlay(QWidget):
         painter.setPen(QPen(primary, 3.0))
         painter.drawRect(rect.adjusted(-1.0, -1.0, 1.0, 1.0))
 
-        # Top badge pill (compact font on narrow cells so text never overflows)
+        # Top tactical badge (compact font on narrow cells so text never overflows)
         pt_size = 8 if rect.width() < 78 else 9
         font = QFont("Segoe UI", pt_size, QFont.Weight.Bold)
         painter.setFont(font)
@@ -461,36 +467,35 @@ class LotteryOverlay(QWidget):
         painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, label)
 
     def _draw_guaranteed_cell(self, painter: QPainter, rect: QRectF) -> None:
-        gold = QColor(255, 206, 48)
-        painter.setPen(QPen(gold, 2.5))
+        painter.setPen(QPen(HUD_GOLD_PRIMARY, 2.5))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(rect.adjusted(1, 1, -1, -1))
-        self._draw_bottom_pill(painter, rect, "100%", gold, QColor(22, 14, 0), bold=True)
+        self._draw_bottom_pill(painter, rect, "100%", HUD_GOLD_PRIMARY, QColor(13, 17, 23), bold=True)
 
     def _draw_runner_up_cell(self, painter: QPainter, rect: QRectF, prob: float) -> None:
-        pen = QPen(QColor(70, 210, 235), 2.0, Qt.PenStyle.DashLine)
+        pen = QPen(HUD_STEEL_PRIMARY, 2.0, Qt.PenStyle.DashLine)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(rect.adjusted(2, 2, -2, -2))
         tag = f"#2 · {int(round(prob * 100))}%" if prob > 1e-6 else "#2 СКАН"
-        self._draw_bottom_pill(painter, rect, tag, QColor(14, 34, 54), QColor(125, 238, 255), bold=True)
+        self._draw_bottom_pill(painter, rect, tag, QColor(20, 28, 42), HUD_STEEL_BRIGHT, bold=True)
 
     def _draw_prob_cell(self, painter: QPainter, rect: QRectF, prob: float) -> None:
         pct = int(round(prob * 100))
         if prob >= 0.45:
-            fg = QColor(255, 216, 86)
-            bg = QColor(42, 30, 8)
+            fg = QColor(245, 198, 96)
+            bg = QColor(36, 28, 16)
         elif prob >= 0.22:
-            fg = QColor(150, 235, 255)
-            bg = QColor(14, 28, 48)
+            fg = HUD_STEEL_BRIGHT
+            bg = QColor(20, 29, 44)
         else:
-            fg = QColor(196, 214, 238)
-            bg = QColor(14, 20, 38)
+            fg = QColor(196, 206, 222)
+            bg = QColor(20, 25, 35)
         self._draw_bottom_pill(painter, rect, f"{pct}%", bg, fg, bold=(prob >= 0.35))
 
     def _draw_zero_cell(self, painter: QPainter, rect: QRectF) -> None:
-        # Clean muted '×' marker in the center (keeps interior transparent!)
-        pen = QPen(QColor(115, 132, 165), 2.0)
+        # Clean muted 'x' marker in the center (keeps interior transparent!)
+        pen = QPen(QColor(110, 122, 142), 2.0)
         painter.setPen(pen)
         cx, cy = rect.center().x(), rect.center().y()
         d = min(rect.width(), rect.height()) * 0.13
