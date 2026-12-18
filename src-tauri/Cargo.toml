@@ -1,0 +1,42 @@
+[package]
+name = "stalzone-master"
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+description = "STALZONE Master — Ultra-fast Rust/Tauri v2 Tactical PDA companion for STALZONE"
+
+[lib]
+name = "stalzone_master_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "StalzoneMaster"
+path = "src/main.rs"
+
+[features]
+# Embed the built Vite frontend (dist/) instead of loading devUrl.
+# Required for plain `cargo build --release` (without `tauri build`) to produce a working standalone exe.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+reqwest = { version = "0.12", features = ["blocking", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+snowman-core = { path = "../crates/snowman-core" }
+snowman-vision = { path = "../crates/snowman-vision" }
+stalzone-db = { path = "../crates/stalzone-db" }
+tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }
+url = "2"
+win32-overlay = { path = "../crates/win32-overlay" }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+zip = { version = "2", default-features = false, features = ["deflate"] }

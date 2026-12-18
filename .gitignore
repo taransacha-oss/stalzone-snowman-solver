@@ -1,4 +1,17 @@
-# Python & virtual environments
+# Rust / Cargo / Tauri build artifacts
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# Node.js / Vite frontend
+node_modules/
+dist/
+.vite/
+
+# Local verified release binaries
+release-bin/
+
+# Python & legacy virtual environments
 .venv/
 venv/
 env/
@@ -9,26 +22,28 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-
-# PyInstaller & packaging outputs
 build/
-dist/
 *.spec.bak
 
-# Personal runtime data, logs, updates & crash backups
+# Personal runtime data, caches, logs, updates & crash backups
 data/config.json
 data/stats.json
 data/board_analytics.json
+data/saved_builds.json
+data/tier_lists.json
 data/logs/
 data/updates/
 data/web_profile/
+data/icon_cache/
+*.log
 *.corrupt
 *.tmp
 diagnostic_bundle_*.zip
 community_boards_*.json
 
-# Explicitly keep precomputed opening book tracked in git
+# Explicitly keep precomputed opening book and compiled EXBO snapshot tracked in git
 !data/opening_book.json
+!data/exbo_db.zst
 
 # OS & IDE files
 .DS_Store

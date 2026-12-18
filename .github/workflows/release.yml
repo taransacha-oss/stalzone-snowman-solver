@@ -3,65 +3,115 @@ name: Release Portable Build
 on:
   push:
     tags:
-      - "v*.*.*"
+      - "v*"
   workflow_dispatch:
 
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   build-and-release:
-    name: Build & Publish Win64 Portable Release
+    name: Build & Publish Win64 Portable Release (MSVC)
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
         with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: requirements.txt
+          node-version: "22"
+          cache: "npm"
 
-      - name: Install runtime and build dependencies
+      - name: Set up Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck & frontend build
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install "pyinstaller>=6.10.0"
+          npx tsc --noEmit
+          npm run build
 
-      - name: Run unit test suite
-        run: python -m unittest discover -s tests -v
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
 
-      - name: Build portable Win64 bundle
-        run: python scripts/build_portable.py --clean
+      - name: Build standalone MSVC release executable
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml
 
-      - name: Verify release archive and SHA256SUMS.txt
+      - name: Package portable Win64 ZIP and SHA256SUMS.txt
         shell: pwsh
         run: |
-          $zips = @(Get-ChildItem -Path "dist" -Filter "StalzoneSnowmanSolver-v*-win64.zip")
+          $tagVersion = ""
+          if ("${{ github.ref }}".StartsWith("refs/tags/v")) {
+            $tagVersion = "${{ github.ref_name }}".TrimStart("v", "V")
+          }
+          if ($tagVersion) {
+            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package_portable.ps1 -Version $tagVersion -RequireStaticMsvc
+          } else {
+            pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package_portable.ps1 -RequireStaticMsvc
+          }
+
+      - name: Verify release archive, contents, and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zips = @(Get-ChildItem -Path "dist" -Filter "StalzoneMaster-v*-win64.zip")
           if ($zips.Count -ne 1) {
             throw "Expected exactly 1 portable zip in dist/, found $($zips.Count)"
           }
           $zip = $zips[0]
           $sumsPath = Join-Path "dist" "SHA256SUMS.txt"
-          if (-not (Test-Path $sumsPath)) {
+          if (-not (Test-Path -LiteralPath $sumsPath)) {
             throw "Missing dist/SHA256SUMS.txt"
           }
-          $expectedLine = (Get-Content -Path $sumsPath -Raw).Trim()
-          $actualHash = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expectedLine = (Get-Content -LiteralPath $sumsPath -Raw).Trim()
+          $actualHash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($expectedLine -ne "$actualHash  $($zip.Name)") {
             throw "SHA256 mismatch! Expected '$actualHash  $($zip.Name)', got '$expectedLine'"
           }
-          Write-Host "Verified $($zip.Name) ($([math]::Round($zip.Length / 1MB, 2)) MB) SHA256=$actualHash"
+
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+          } finally {
+            $archive.Dispose()
+          }
+
+          $required = @(
+            "StalzoneMaster/StalzoneMaster.exe",
+            "StalzoneMaster/data/exbo_db.zst",
+            "StalzoneMaster/data/opening_book.json",
+            "StalzoneMaster/assets/app_icon.ico",
+            "StalzoneMaster/LICENSE",
+            "StalzoneMaster/README.md"
+          )
+          foreach ($req in $required) {
+            if ($entries -notcontains $req) {
+              throw "Missing required archive entry: $req"
+            }
+          }
+          if ($entries -contains "StalzoneMaster/WebView2Loader.dll") {
+            throw "Unexpected WebView2Loader.dll in MSVC static release archive"
+          }
+          Write-Host "Verified $($zip.Name) ($([math]::Round($zip.Length / 1MB, 2)) MiB, $($entries.Count) files) SHA256=$actualHash"
 
       - name: Upload workflow build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: StalzoneSnowmanSolver-win64-portable
+          name: StalzoneMaster-win64-portable
           path: |
-            dist/StalzoneSnowmanSolver-v*-win64.zip
+            dist/StalzoneMaster-v*-win64.zip
             dist/SHA256SUMS.txt
           retention-days: 14
 
@@ -69,8 +119,30 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: "STALZONE Master ${{ github.ref_name }}"
           generate_release_notes: true
           fail_on_unmatched_files: true
+          body: |
+            ## STALZONE Master ${{ github.ref_name }} — Native Rust + Tauri v2 Tactical PDA
+
+            ### Что нового (RU)
+            - **Полный перенос на нативный Rust + Tauri v2:** один лёгкий исполняемый файл `StalzoneMaster.exe` (~10–18 MiB в ZIP вместо ~237 MiB в v1.1.0), мгновенный запуск и минимальное потребление ОЗУ (`~12–25 МБ` в режиме **Ultra-Light Tray**).
+            - **Байесовский солвер Снеговика ×25 быстрее:** дебютная книга глубины 0–3 (`< 0.05 мс`), Expectimax + точный битовый Беллман (`< 0.5 мс/ход`), нативный Win32 GDI захват ROI и click-through оверлей с защитой `WDA_EXCLUDEFROMCAPTURE`.
+            - **12+ встроенных офлайн-калькуляторов на официальной Apache-2.0 БД `EXBO-Studio/stalzone-database`:** каталог и сравнение 2 400+ предметов (`< 1 мс` поиск + палитра `Ctrl+K`), сборки артефактов и EHP, TTK/BTK по дистанции, модули оружия, рекурсивное дерево бартера (14 поселений) и Убежища, заточка `+0..+15`, конвертер сенсы, редактор текста КПК, БП/Арсенал/Донат и конструктор тир-листов.
+            - **Интерактивная карта Зоны (`Alt+M` / `Alt+Shift+M`):** ленивый WebView2 оверлей `stalzone.wiki/maps` с режимом сквозных кликов и автовыгрузкой из ОЗУ.
+            - **Бесшовное обновление с v1.1.0:** сохраняет вашу папку `data/` (настройки, калибровку, статистику) и автоматически очищает устаревшую Python-папку `_internal/`.
+
+            ### Highlights (EN)
+            - **Full Native Rust + Tauri v2 Rewrite:** single standalone `StalzoneMaster.exe` (statically linked MSVC WebView2 loader), ~15x smaller portable ZIP, sub-second startup, and ~12–25 MB RAM in **Ultra-Light Tray** mode.
+            - **25x Faster Snowman Bayesian Solver & Native Win32 Overlay:** exact 27,405-hypothesis solver (`< 0.5 ms/move`), passive Win32 GDI ROI capture, click-through layered overlay with `WDA_EXCLUDEFROMCAPTURE`, and idle sleep when the game is closed.
+            - **12+ Native Offline Wiki Calculators:** powered by the official Apache-2.0 `EXBO-Studio/stalzone-database` snapshot (`data/exbo_db.zst`) with `< 1 ms` fuzzy search (`Ctrl+K`), Artifact Builds & EHP, TTK/BTK distance curves, Weapon Modules, recursive Barter & Hideout trees, Upgrades, Sensitivity, PDA Formatter, Economy tools, and Tier-List Builder.
+            - **Interactive Zone Map Overlay (`Alt+M` / `Alt+Shift+M`):** lazy WebView2 overlay with Ghost Click-Through mode and automatic RAM unload.
+
+            ### Проверка целостности / SHA-256 Verification
+            ```powershell
+            Get-FileHash .\StalzoneMaster-${{ github.ref_name }}-win64.zip -Algorithm SHA256
+            ```
+            Сравните полученный хэш с файлом `SHA256SUMS.txt` из вложений релиза.
           files: |
-            dist/StalzoneSnowmanSolver-v*-win64.zip
+            dist/StalzoneMaster-v*-win64.zip
             dist/SHA256SUMS.txt

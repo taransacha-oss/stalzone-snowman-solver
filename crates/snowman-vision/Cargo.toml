@@ -1,0 +1,17 @@
+[package]
+name = "snowman-vision"
+version = "2.0.0"
+edition = "2021"
+description = "Passive Win32 screen capture, game window locator, 5x6 Snowman Lottery CV pipeline, and monotonic state tracker"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+snowman-core = { path = "../snowman-core" }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

@@ -7,29 +7,48 @@ on:
     branches: [main]
   workflow_dispatch:
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  test:
-    name: Windows Python 3.12 Tests
+  check-and-test:
+    name: Windows Rust + Tauri v2 CI
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
         with:
-          python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: requirements.txt
+          node-version: "22"
+          cache: "npm"
 
-      - name: Install runtime dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+      - name: Set up Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy
 
-      - name: Run unit tests
-        run: python -m unittest discover -s tests -v
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
 
-      - name: Verify portable build spec & preflight checks
-        run: python scripts/build_portable.py --check-only
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Build frontend bundle
+        run: npm run build
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Run Cargo Clippy
+        run: cargo clippy --workspace -- -D clippy::correctness -W clippy::all
+
+      - name: Verify portable packaging inputs
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package_portable.ps1 -CheckOnly

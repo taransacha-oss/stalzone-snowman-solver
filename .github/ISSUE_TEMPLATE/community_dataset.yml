@@ -1,5 +1,5 @@
 name: "Community Dataset / Поделиться раскладами (RNG Lab)"
-description: "Share anonymized community_boards_*.json to help analyze RNG patterns & improve the solver / Отправить обезличенный набор карточек"
+description: "Share anonymized community_boards_*.json from Stalzone Master to help analyze RNG patterns & improve the solver / Отправить обезличенный набор карточек"
 title: "[Dataset] "
 labels: ["community-dataset"]
 body:
@@ -7,18 +7,18 @@ body:
     attributes:
       value: |
         ### Спасибо за вклад в анализ закономерностей! / Thank you for contributing!
-        1. В приложении откройте вкладку **«Закономерности»** (`F10`) и нажмите **«Поделиться раскладами (GitHub)»**.
+        1. В **Stalzone Master** откройте вкладку **«Закономерности»** (`F10`) и нажмите **«Поделиться раскладами (GitHub)»**.
         2. Приложение экспортирует строго обезличенный файл **`community_boards_*.json`** (только индексы клеток, режим и число ходов — **без дат, путей и личных данных**).
         3. Перетащите `.json` файл в поле **«Файл датасета»** ниже.
 
         ---
-        *Export `community_boards_*.json` from Tab 3 (**Pattern Lab → Share Boards**) and drag-and-drop it into the box below. Zero PII or timestamps are included.*
+        *Export `community_boards_*.json` from **Stalzone Master → Pattern Lab** and drag-and-drop it into the box below. Zero PII or timestamps are included.*
 
   - type: input
     id: version
     attributes:
       label: "Версия приложения / App Version"
-      placeholder: "v1.1.0"
+      placeholder: "v2.0.0"
     validations:
       required: true
 
@@ -75,5 +75,5 @@ body:
       options:
         - label: "Данные собраны в реальной игре (не в синтетическом симуляторе)"
           required: true
-        - label: "Файл экспортирован через встроенную обезличенную выгрузку приложения"
+        - label: "Файл экспортирован через встроенную обезличенную выгрузку Stalzone Master"
           required: true

@@ -1,5 +1,5 @@
 name: "Bug Report / Сообщить о баге"
-description: "Report a crash, CV misread, overlay issue, or solver bug / Сообщить об ошибке, сбое распознавания или проблеме с оверлеем"
+description: "Report a crash, CV misread, overlay issue, calculator bug, or Zone Map issue in Stalzone Master / Сообщить об ошибке в Stalzone Master"
 title: "[Bug] "
 labels: ["bug"]
 body:
@@ -7,18 +7,18 @@ body:
     attributes:
       value: |
         ### Как быстро приложить диагностику / How to attach diagnostics
-        1. В приложении откройте панель управления (`F10`) и нажмите **«Сообщить о баге / логи»** (в шапке или на вкладке *Настройки*).
-        2. Приложение создаст обезличенный архив **`diagnostic_bundle_v*.zip`** (имя пользователя Windows и пути уже автоматически замаскированы).
+        1. В **Stalzone Master** откройте панель управления (`F10`) → **Логи и Баг-репорт** (или кнопку в шапке) и нажмите **«Создать диагностический архив»**.
+        2. Приложение создаст обезличенный архив **`diagnostic_bundle_v*.zip`** (имя пользователя Windows, токены API и локальные пути автоматически замаскированы).
         3. Перетащите этот `.zip` прямо в поле **«Диагностический архив и логи»** ниже.
 
         ---
-        *In the app (`F10`), click **"Сообщить о баге / логи"** to create a sanitized `diagnostic_bundle_v*.zip` and drag-and-drop it below.*
+        *In **Stalzone Master** (`F10`), open **Logs & Bug Report** to generate a sanitized `diagnostic_bundle_v*.zip` and drag-and-drop it below.*
 
   - type: input
     id: version
     attributes:
       label: "Версия приложения / App Version"
-      placeholder: "v1.1.0"
+      placeholder: "v2.0.0"
     validations:
       required: true
 
@@ -36,9 +36,21 @@ body:
     attributes:
       label: "Способ запуска / Launch Mode"
       options:
-        - "Portable .exe (GitHub Release)"
-        - "Python / start.bat (из исходников)"
+        - "Portable StalzoneMaster.exe (GitHub Release)"
+        - "Локальная сборка из исходников (Cargo / Tauri)"
         - "Безопасный ручной режим (без захвата экрана)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: "Раздел приложения / Component"
+      options:
+        - "Солвер Снеговика / Авто-CV / Оверлей"
+        - "Калькуляторы и база EXBO (Предметы / Сборки / ТТК / Бартер / Модули / Заточка)"
+        - "Интерактивная карта Зоны (Alt+M / Alt+Shift+M)"
+        - "Трей / Хоткеи / Автообновление / Общий сбой"
     validations:
       required: true
 
@@ -47,7 +59,7 @@ body:
     attributes:
       label: "Имя архива диагностики / Diagnostic Bundle Filename"
       description: "Auto-filled by the app button / Заполняется автоматически кнопкой в приложении"
-      placeholder: "diagnostic_bundle_v1.1.0_YYYYMMDD_HHMMSS.zip"
+      placeholder: "diagnostic_bundle_v2.0.0_YYYYMMDD_HHMMSS.zip"
     validations:
       required: false
 
@@ -55,7 +67,7 @@ body:
     id: description
     attributes:
       label: "Что произошло? / What happened?"
-      description: "Опишите проблему: вылет, неверно прочитанная клетка, не виден оверлей и т.д."
+      description: "Опишите проблему: вылет, неверно прочитанная клетка, расхождение в калькуляторе, проблема с оверлеем и т.д."
       placeholder: "Кратко опишите проблему и ожидаемое поведение..."
     validations:
       required: true
@@ -65,8 +77,8 @@ body:
     attributes:
       label: "Шаги воспроизведения / Steps to Reproduce"
       placeholder: |
-        1. Открыл Лотерею Снеговика / Турбовик x10
-        2. Нажал F9 / ...
+        1. Открыл Stalzone Master (Снеговик / Калькулятор ТТК / Карта Зоны)
+        2. Нажал F9 / выбрал предмет ...
         3. Произошло ...
     validations:
       required: false
@@ -74,8 +86,8 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: "Диагностический архив и логи / Diagnostic Bundle & Crash Logs"
-      description: "Перетащите файл diagnostic_bundle_*.zip сюда (drag & drop) и при необходимости оставьте фрагмент traceback."
+      label: "Диагностический архив и логи / Diagnostic Bundle & Logs"
+      description: "Перетащите файл diagnostic_bundle_*.zip сюда (drag & drop) и при необходимости приложите фрагмент лога."
       placeholder: "Перетащите diagnostic_bundle_*.zip сюда..."
     validations:
       required: false
@@ -87,5 +99,5 @@ body:
       options:
         - label: "Я проверил(а), что игра запущена в режиме «Окно без рамки» или «Оконный» (если баг связан с оверлеем)"
           required: false
-        - label: "В сообщении и вложениях нет личных данных или паролей"
+        - label: "В сообщении и вложениях нет личных данных, паролей или токенов EXBO API"
           required: true
