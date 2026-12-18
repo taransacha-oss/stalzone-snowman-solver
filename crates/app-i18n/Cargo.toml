@@ -1,0 +1,9 @@
+[package]
+name = "app-i18n"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "Interface language shared by all crates"
+
+[lib]
+name = "app_i18n"

@@ -1,226 +1,261 @@
-import { useEffect, useState } from 'react';
-import { CheckSquare, GitBranch, Square } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ArrowRight, Check, Home, PackageCheck, Search, Zap } from 'lucide-react';
+import { ItemIcon } from '../components/ItemIcon';
+import { ItemSlot, type PickerItem } from '../components/ItemPicker';
+import { attempt, Empty, fmt, Kpi, plural, Tabs } from '../components/ui';
+import { t } from '../lib/i18n';
 import { api } from '../lib/ipc';
 import type { BarterTarget, BarterTreeNode, BarterTreeResult, HideoutRecipe } from '../types/ipc';
 
-export function BarterPage() {
-  const [tab, setTab] = useState<'barter' | 'hideout'>('barter');
+const VIEWS = [
+  { id: 'barter', label: t('Обмен на базах') },
+  { id: 'hideout', label: t('Убежище') },
+] as const;
+
+const normalize = (s: string) => s.toLowerCase().replace(/ё/g, 'е');
+
+function Node({
+  node,
+  depth,
+  owned,
+  onToggle,
+}: {
+  node: BarterTreeNode;
+  depth: number;
+  owned: Set<string>;
+  onToggle: (id: string) => void;
+}) {
+  const have = owned.has(node.item_id);
+  const place = node.settlement && `${node.settlement}${node.settlement_level ? t(', уровень {0}', node.settlement_level) : ''}`;
+  return (
+    <>
+      <button
+        className={`tile ${have ? 'done' : ''}`}
+        style={{ marginLeft: depth * 28, width: `calc(100% - ${depth * 28}px)` }}
+        title={have ? t('Уже есть') : t('Отметить, что уже есть')}
+        onClick={() => onToggle(node.item_id)}
+      >
+        <ItemIcon src={node.icon_url} rank={node.rank} size={depth === 0 ? 84 : 60} />
+        <span className="grow">
+          <span className={`rank-${node.rank}`} style={{ display: 'block', fontWeight: 600 }}>
+            {node.name}
+          </span>
+          <span className="small dim">
+            {[place, node.money > 0 && `${fmt(node.money)} ₽`].filter(Boolean).join(' · ')}
+          </span>
+        </span>
+        {node.quantity > 1 && <b className="mono">×{fmt(node.quantity)}</b>}
+        {have && <PackageCheck size={20} color="var(--ok)" />}
+      </button>
+      {!have &&
+        node.children.map((c, i) => (
+          <Node key={`${c.item_id}_${i}`} node={c} depth={depth + 1} owned={owned} onToggle={onToggle} />
+        ))}
+    </>
+  );
+}
+
+function BarterView() {
   const [targets, setTargets] = useState<BarterTarget[]>([]);
-  const [targetId, setTargetId] = useState('w_ak15');
-  const [ownedIds, setOwnedIds] = useState<string[]>([]);
-  const [checkedShop, setCheckedShop] = useState<Record<string, boolean>>({});
+  const [target, setTarget] = useState<PickerItem | null>(null);
+  const [owned, setOwned] = useState<Set<string>>(new Set());
+  const [bought, setBought] = useState<Set<string>>(new Set());
   const [tree, setTree] = useState<BarterTreeResult | null>(null);
-  const [hideout, setHideout] = useState<HideoutRecipe[]>([]);
+
+  const items = useMemo(() => {
+    const unique = new Map<string, PickerItem>();
+    for (const target of targets) {
+      if (unique.has(target.item_id)) continue;
+      unique.set(target.item_id, {
+        id: target.item_id,
+        name: target.name,
+        rank: target.rank,
+        icon_url: target.icon_url,
+        category: target.category,
+        note: t('{0}, уровень {1}', target.settlement, target.settlement_level),
+      });
+    }
+    return [...unique.values()];
+  }, [targets]);
 
   useEffect(() => {
-    api.listBarterTargets().then((list) => {
-      setTargets(list);
-      if (list.length > 0 && !list.some((x) => x.item_id === targetId)) {
-        setTargetId(list[0].item_id);
-      }
-    });
-    api.listHideoutRecipes().then(setHideout);
+    attempt(() => api.listBarterTargets()).then((t) => t && setTargets(t));
   }, []);
 
   useEffect(() => {
-    if (!targetId) return;
-    api.calcBarterTree(targetId, ownedIds).then(setTree);
-  }, [targetId, ownedIds]);
+    if (target || !items[0]) return;
+    const masters = items.filter((i) => i.rank === 'MASTER');
+    setTarget(masters.find((i) => i.category.startsWith('weapon')) ?? masters[0] ?? items[0]);
+  }, [items, target]);
 
-  const toggleOwned = (id: string) => {
-    setOwnedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
+  useEffect(() => {
+    if (!target) return;
+    let cancelled = false;
+    attempt(() => api.calcBarterTree(target.id, [...owned])).then((r) => !cancelled && r && setTree(r));
+    return () => {
+      cancelled = true;
+    };
+  }, [target, owned]);
 
-  const renderNode = (node: BarterTreeNode, depth = 0) => {
-    const isOwned = ownedIds.includes(node.item_id);
-    return (
-      <div key={`${node.item_id}_${depth}`} style={{ marginLeft: depth * 18, marginTop: 6 }}>
-        <div
-          className={`row-between rank-border-${node.rank}`}
-          style={{
-            padding: '7px 10px',
-            background: isOwned ? 'var(--ok-dim)' : 'var(--bg)',
-            border: isOwned ? '1px solid rgba(60, 163, 116, 0.4)' : '1px solid var(--border)',
-            borderRadius: 'var(--radius)',
-          }}
-        >
-          <div className="row">
-            <button
-              className="pda-btn icon-only sm"
-              onClick={() => toggleOwned(node.item_id)}
-              title="Отметить как уже имеющийся (исключить ветку)"
-            >
-              {isOwned ? (
-                <CheckSquare size={14} strokeWidth={1.7} style={{ color: 'var(--ok)' }} />
-              ) : (
-                <Square size={14} strokeWidth={1.6} />
-              )}
-            </button>
-            <div>
-              <div
-                className={`rank-${node.rank}`}
-                style={{ fontWeight: 600, fontSize: 12.5, textDecoration: isOwned ? 'line-through' : 'none' }}
-              >
-                {node.name} {node.quantity > 1 ? `x${node.quantity}` : ''}
-              </div>
-              {node.settlement && (
-                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                  {node.settlement} · ур. {node.settlement_level}
-                  {node.money > 0 ? ` · ${node.money.toLocaleString('ru-RU')} руб.` : ''}
-                </div>
-              )}
-            </div>
-          </div>
-          {isOwned && <span className="pda-tag ok">Есть в наличии</span>}
-        </div>
-        {!isOwned && node.children.map((ch) => renderNode(ch, depth + 1))}
-      </div>
-    );
+  const toggle = (set: Set<string>, id: string) => {
+    const next = new Set(set);
+    if (!next.delete(id)) next.add(id);
+    return next;
   };
 
   return (
-    <div className="stack">
-      <div className="row-between">
-        <div className="pda-tabs">
-          <button className={`pda-tab ${tab === 'barter' ? 'active' : ''}`} onClick={() => setTab('barter')}>
-            <GitBranch size={13} strokeWidth={1.6} style={{ marginRight: 5, verticalAlign: -2 }} />
-            Дерево бартера (14 баз)
-          </button>
-          <button className={`pda-tab ${tab === 'hideout' ? 'active' : ''}`} onClick={() => setTab('hideout')}>
-            Убежище ({hideout.length})
-          </button>
-        </div>
-
-        {tab === 'barter' && (
-          <div className="row">
-            <select
-              className="pda-select"
-              style={{ minWidth: 260 }}
-              value={targetId}
-              onChange={(e) => {
-                setTargetId(e.target.value);
-                setOwnedIds([]);
-                setCheckedShop({});
-              }}
-            >
-              {targets.map((t) => (
-                <option key={t.item_id} value={t.item_id}>
-                  {t.name} — {t.settlement} (ур. {t.settlement_level})
-                </option>
-              ))}
-            </select>
-            {ownedIds.length > 0 && (
-              <button className="pda-btn sm" onClick={() => setOwnedIds([])}>
-                Сбросить отметки ({ownedIds.length})
-              </button>
-            )}
+    <div className="split-main-side">
+      <div className="pda-panel stack">
+        <ItemSlot
+          title={t('Что хочешь получить')}
+          items={items}
+          value={target}
+          sub={target?.note}
+          size={104}
+          onPick={(i) => {
+            if (!i) return;
+            setTarget(i);
+            setOwned(new Set());
+            setBought(new Set());
+          }}
+        />
+        {tree && (
+          <div className="stack tight">
+            {tree.root.children.length > 0 && <div className="dim">{t('Нажми на то, что уже есть, и оно выпадет из расчёта.')}</div>}
+            {tree.root.children.map((c, i) => (
+              <Node key={`${c.item_id}_${i}`} node={c} depth={0} owned={owned} onToggle={(id) => setOwned(toggle(owned, id))} />
+            ))}
           </div>
         )}
       </div>
 
-      {tab === 'barter' && tree ? (
-        <div className="split-main-side">
-          <div className="pda-panel">
+      {tree && (
+        <div className="stack" style={{ position: 'sticky', top: 0 }}>
+          <Kpi
+            label={t('Нужно денег')}
+            value={`${fmt(tree.total_money)} ₽`}
+            tone="accent"
+            sub={
+              tree.total_trade_coins > 0
+                ? `+ ${plural(tree.total_trade_coins, 'обменная монета', 'обменные монеты', 'обменных монет')}`
+                : undefined
+            }
+          />
+          <div className="pda-panel stack">
             <div className="pda-panel-header">
-              <span className="pda-panel-title">Цепочка крафта (отмечайте уже имеющиеся предметы)</span>
+              <span className="pda-panel-title">{t('Собрать')}</span>
+              <span className="small dim">
+                {tree.shopping_list.filter((i) => bought.has(i.item_id)).length} {t('из {0}', tree.shopping_list.length)}
+              </span>
             </div>
-            {renderNode(tree.root, 0)}
-          </div>
-
-          <div className="stack">
-            <div className="pda-kpi-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
-              <div className="pda-kpi">
-                <div className="pda-kpi-label">Итого рублей</div>
-                <div className="pda-kpi-value" style={{ color: 'var(--gold-bright)' }}>
-                  {tree.total_money.toLocaleString('ru-RU')}
-                </div>
-                <div className="pda-kpi-sub mono">Обменные монеты: {tree.total_trade_coins}</div>
-              </div>
-              <div className="pda-kpi">
-                <div className="pda-kpi-label">Позиций ресурсов</div>
-                <div className="pda-kpi-value">{tree.shopping_list.length}</div>
-                <div className="pda-kpi-sub mono">
-                  Собрано: {Object.values(checkedShop).filter(Boolean).length}/{tree.shopping_list.length}
-                </div>
-              </div>
+            <div className="stack tight" style={{ maxHeight: 'calc(100vh - 330px)', overflowY: 'auto' }}>
+              {tree.shopping_list.map((it) => {
+                const done = bought.has(it.item_id);
+                return (
+                  <button
+                    key={it.item_id}
+                    className={`tile ${done ? 'done' : ''}`}
+                    onClick={() => setBought(toggle(bought, it.item_id))}
+                  >
+                    <ItemIcon src={it.icon_url} rank={it.rank} size={56} />
+                    <span className={`grow rank-${it.rank}`} style={{ fontWeight: 600 }}>
+                      {it.name}
+                    </span>
+                    {done ? <Check size={19} color="var(--ok)" /> : <b className="mono">×{fmt(it.quantity)}</b>}
+                  </button>
+                );
+              })}
             </div>
-
-            <div className="pda-panel stack">
-              <div className="pda-panel-header" style={{ marginBottom: 4 }}>
-                <span className="pda-panel-title">Итоговый список закупки / фарма</span>
-              </div>
-              <div className="stack" style={{ gap: 5 }}>
-                {tree.shopping_list.map((it) => {
-                  const done = !!checkedShop[it.item_id];
-                  return (
-                    <div
-                      key={it.item_id}
-                      className="row-between"
-                      onClick={() => setCheckedShop((p) => ({ ...p, [it.item_id]: !p[it.item_id] }))}
-                      style={{
-                        padding: '7px 10px',
-                        background: done ? 'var(--ok-dim)' : 'var(--bg)',
-                        border: '1px solid var(--border)',
-                        borderRadius: 'var(--radius)',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <div className="row">
-                        {done ? (
-                          <CheckSquare size={14} strokeWidth={1.7} style={{ color: 'var(--ok)' }} />
-                        ) : (
-                          <Square size={14} strokeWidth={1.6} style={{ color: 'var(--text-muted)' }} />
-                        )}
-                        <span style={{ textDecoration: done ? 'line-through' : 'none', fontSize: 12.5 }}>{it.name}</span>
-                      </div>
-                      <span className="mono" style={{ fontWeight: 700, color: 'var(--gold-bright)' }}>
-                        x{it.quantity}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="pda-panel">
-          <div className="pda-table-wrap">
-            <table className="pda-table">
-              <thead>
-                <tr>
-                  <th>Рецепт Убежища</th>
-                  <th>Станция</th>
-                  <th>Выход</th>
-                  <th>Ингредиенты</th>
-                  <th style={{ textAlign: 'right' }}>Энергия / Время</th>
-                </tr>
-              </thead>
-              <tbody>
-                {hideout.map((h) => (
-                  <tr key={h.id}>
-                    <td style={{ fontWeight: 600 }}>{h.name}</td>
-                    <td>
-                      <span className="pda-tag accent">
-                        {h.station} ур.{h.level}
-                      </span>
-                    </td>
-                    <td className="mono">
-                      {h.result_item} x{h.result_qty}
-                    </td>
-                    <td style={{ color: 'var(--text-muted)', fontSize: 11.5 }}>
-                      {h.ingredients.map((i) => `${i.name} x${i.quantity}`).join(', ')}
-                    </td>
-                    <td className="mono" style={{ textAlign: 'right' }}>
-                      {h.energy_cost} эн. · {Math.round(h.craft_time_sec / 60)} мин
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
           </div>
         </div>
       )}
     </div>
   );
 }
+
+function HideoutView() {
+  const [recipes, setRecipes] = useState<HideoutRecipe[] | null>(null);
+  const [query, setQuery] = useState('');
+  const [station, setStation] = useState('');
+
+  useEffect(() => {
+    attempt(() => api.listHideoutRecipes()).then((r) => setRecipes(r ?? []));
+  }, []);
+
+  const stations = useMemo(() => [...new Set((recipes ?? []).map((r) => r.station))], [recipes]);
+  const q = normalize(query.trim());
+  const visible = (recipes ?? []).filter(
+    (r) =>
+      (!station || r.station === station) &&
+      (!q || normalize([r.name, ...r.ingredients.map((i) => i.name)].join(' ')).includes(q)),
+  );
+
+  return (
+    <div className="stack">
+      <div className="row">
+        <div style={{ position: 'relative', width: 300 }}>
+          <Search size={17} color="var(--text-dim)" style={{ position: 'absolute', left: 13, top: 11 }} />
+          <input
+            className="pda-input"
+            style={{ width: '100%', paddingLeft: 39, background: 'var(--surface)' }}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t('Рецепт или ресурс')}
+          />
+        </div>
+        <div className="chips">
+          {['', ...stations].map((s) => (
+            <button key={s || 'all'} className={`chip ${station === s ? 'active' : ''}`} onClick={() => setStation(s)}>
+              {s || t('Все')}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {recipes && visible.length === 0 && (
+        <div className="pda-panel">
+          <Empty icon={Home}>{t('Таких рецептов нет.')}</Empty>
+        </div>
+      )}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(400px, 1fr))', gap: 12 }}>
+        {visible.map((r) => (
+          <div key={r.id} className="pda-panel row nowrap" style={{ padding: 14, gap: 14 }}>
+            <div className="row grow" style={{ gap: 8 }}>
+              {r.ingredients.map((i, k) => (
+                <span key={k} title={i.name} style={{ display: 'grid', justifyItems: 'center', gap: 4 }}>
+                  <ItemIcon src={i.icon_url} rank={i.rank} size={64} />
+                  <span className="small mono muted">×{fmt(i.quantity)}</span>
+                </span>
+              ))}
+            </div>
+            <ArrowRight size={19} color="var(--text-dim)" style={{ flexShrink: 0 }} />
+            <div style={{ width: 150, display: 'grid', justifyItems: 'center', gap: 6, textAlign: 'center' }}>
+              <ItemIcon src={r.icon_url} rank={r.result_rank} size={92} />
+              <b className={`rank-${r.result_rank}`} style={{ fontSize: 13, lineHeight: 1.25 }}>
+                {r.result_item}
+                {r.result_qty > 1 && ` ×${r.result_qty}`}
+              </b>
+              <span className="small dim row nowrap" style={{ gap: 4 }}>
+                <Zap size={13} />
+                {fmt(r.energy_cost)}
+              </span>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function BarterPage() {
+  const [view, setView] = useState<'barter' | 'hideout'>('barter');
+  return (
+    <div className="stack">
+      <div>
+        <Tabs<'barter' | 'hideout'> value={view} options={VIEWS} onChange={setView} />
+      </div>
+      {view === 'barter' ? <BarterView /> : <HideoutView />}
+    </div>
+  );
+}
+

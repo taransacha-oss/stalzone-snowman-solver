@@ -70,9 +70,9 @@ pub struct TtkPoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TtkResult {
     pub weapon_id: String,
-    pub weapon_name_ru: String,
+    pub weapon_name: String,
     pub weapon_upgrade: u8,
-    pub bullet_name_ru: Option<String>,
+    pub bullet_name: Option<String>,
     pub target_hp: f32,
     pub target_bullet_resistance: f32,
     pub effective_bullet_resistance: f32,
@@ -115,7 +115,7 @@ pub fn calc_ttk(store: &DatabaseStore, input: &TtkInput) -> Result<TtkResult> {
     };
 
     // Optional bullet modifiers
-    let mut bullet_name_ru = None;
+    let mut bullet_name = None;
     let mut dmg_mult = 1.0f32;
     let mut dist_mult = 1.0f32;
     let mut bullet_piercing = 0.0f32;
@@ -127,7 +127,7 @@ pub fn calc_ttk(store: &DatabaseStore, input: &TtkInput) -> Result<TtkResult> {
     if let Some(ref bid) = input.bullet_id {
         if !bid.trim().is_empty() {
             if let Some(bitem) = store.get_item(bid) {
-                bullet_name_ru = Some(bitem.name_ru.clone());
+                bullet_name = Some(bitem.name.clone());
                 if let Some(ref b) = bitem.bullet {
                     dmg_mult = (1.0 + b.damage_modifier_pct / 100.0).max(0.05);
                     dist_mult = (1.0 + b.distance_modifier_pct / 100.0).max(0.1);
@@ -290,9 +290,9 @@ pub fn calc_ttk(store: &DatabaseStore, input: &TtkInput) -> Result<TtkResult> {
 
     Ok(TtkResult {
         weapon_id: item.id.clone(),
-        weapon_name_ru: item.name_ru.clone(),
+        weapon_name: item.name.clone(),
         weapon_upgrade: w_upg as u8,
-        bullet_name_ru,
+        bullet_name,
         target_hp,
         target_bullet_resistance: target_br,
         effective_bullet_resistance: effective_br,

@@ -25,6 +25,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub const DEFAULT_TITLE_KEYWORDS: &[&str] = &["STALZONE", "STALCRAFT"];
 
 pub const OWN_WINDOW_SUBSTRINGS: &[&str] = &[
+    "skhron",
+    "схрон",
     "stalzone master",
     "snowman solver",
     "stalzone snowman",

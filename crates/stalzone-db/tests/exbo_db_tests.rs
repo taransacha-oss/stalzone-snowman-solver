@@ -3,22 +3,26 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-static STORE: OnceLock<DatabaseStore> = OnceLock::new();
-
-fn snapshot_path() -> PathBuf {
+fn snapshot_path(realm: Realm) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("data")
-        .join("exbo_db.zst")
+        .join("../../data")
+        .join(realm.file_name())
+}
+
+fn open(realm: Realm) -> DatabaseStore {
+    let path = snapshot_path(realm);
+    DatabaseStore::load_from_file(&path)
+        .unwrap_or_else(|e| panic!("Failed to load {}: {e}", path.display()))
 }
 
 fn db() -> &'static DatabaseStore {
-    STORE.get_or_init(|| {
-        let path = snapshot_path();
-        DatabaseStore::load_from_file(&path)
-            .unwrap_or_else(|e| panic!("Failed to load {}: {e}", path.display()))
-    })
+    static STORE: OnceLock<DatabaseStore> = OnceLock::new();
+    STORE.get_or_init(|| open(Realm::Ru))
+}
+
+fn global_db() -> &'static DatabaseStore {
+    static STORE: OnceLock<DatabaseStore> = OnceLock::new();
+    STORE.get_or_init(|| open(Realm::Global))
 }
 
 // ---------------------------------------------------------------------------
@@ -27,8 +31,7 @@ fn db() -> &'static DatabaseStore {
 
 #[test]
 fn test_snapshot_exists_size_and_load_speed() {
-    let path = snapshot_path();
-    assert!(path.exists(), "data/exbo_db.zst must exist");
+    let path = snapshot_path(Realm::Ru);
     let size_bytes = std::fs::metadata(&path).unwrap().len();
     assert!(
         size_bytes > 100_000 && size_bytes < 10 * 1024 * 1024,
@@ -105,12 +108,145 @@ fn test_weapon_and_armor_upgrade_variants_parsed_accurately() {
 }
 
 #[test]
-fn test_categories_listing_populated() {
-    let cats = db().list_categories();
-    assert!(cats.len() >= 20);
-    assert!(cats.iter().any(|c| c.category == "weapon/assault_rifle" && c.count > 50));
-    assert!(cats.iter().any(|c| c.category == "armor/combat" && c.count > 30));
-    assert!(cats.iter().any(|c| c.category == "containers" && c.count >= 25));
+fn test_both_realms_have_their_own_items() {
+    let (ru, global) = (db(), global_db());
+    assert_eq!(ru.meta().realm, Realm::Ru);
+    assert_eq!(global.meta().realm, Realm::Global);
+    // The modified Colt Walker exists only outside the Russian servers.
+    assert!(ru.get_item("5lndo").is_none());
+    assert!(global.get_item("5lndo").is_some());
+    let only_ru = ru
+        .database()
+        .items
+        .iter()
+        .filter(|i| global.get_item(&i.id).is_none())
+        .count();
+    assert!(only_ru > 10, "expected Russian-only items, got {only_ru}");
+}
+
+#[test]
+fn test_catalog_sorts_every_item_into_a_named_group() {
+    let sections = catalog(db());
+    assert_eq!(sections[0].id, "@weapon");
+    let total: usize = sections.iter().map(|s| s.count).sum();
+    assert_eq!(total, db().meta().item_count);
+    for section in &sections {
+        for group in std::iter::once(section).chain(&section.groups) {
+            assert!(!group.label.is_empty() && group.label != group.id, "{}", group.id);
+            assert!(!db().search_items("", Some(&group.id), None, 5).is_empty(), "{}", group.id);
+        }
+    }
+    let other = sections.iter().find(|s| s.id == "@other").map_or(0, |s| s.count);
+    assert!(other * 20 < total, "too many unsorted items: {other} of {total}");
+    // Plates are in the armor section, but not among suits that a build can use.
+    let suits = db().search_items("", Some("armor"), None, 500);
+    assert!(suits.iter().all(|h| h.top_category == "armor"));
+}
+
+#[test]
+fn test_level_stats_follow_the_game_tables() {
+    let store = db();
+    let damage = |id: &str, level: usize| {
+        let item = store.get_item(id).unwrap();
+        let key = "core.tooltip.stat_name.damage_type.direct";
+        item.level_stats.iter().find(|s| s.key == key).unwrap().max[level]
+    };
+    assert!((damage("0r2g1", 15) / damage("0r2g1", 0) - 1.25).abs() < 0.001);
+
+    // The formula for artefacts gives the same numbers as the tables EXBO publishes.
+    let mut checked = 0;
+    for item in store.database().items.iter().filter(|i| i.is_artefact()) {
+        for stat in item.range_stats.iter().filter(|s| s.tone != Tone::Neutral) {
+            for level in [0u8, 7, 15] {
+                let table = item.level_stats.iter().find(|s| s.key == stat.key);
+                let (min, max) = match table {
+                    Some(t) => (t.min[level as usize], t.max[level as usize]),
+                    None => (stat.min, stat.max),
+                };
+                let best = if min.abs() > max.abs() { min } else { max };
+                let ours = interpolate_artefact_stat(stat, 100.0, level);
+                assert!(
+                    (ours - best).abs() <= best.abs() * 0.002 + 1e-3,
+                    "{} {} +{level}: {ours} instead of {best}",
+                    item.name,
+                    stat.name
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 600, "only {checked} values checked");
+}
+
+#[test]
+fn test_item_card_follows_level_and_quality() {
+    let store = db();
+    let value = |id: &str, key: &str, level, quality| {
+        let item = store.get_item(id).unwrap();
+        let line = stats_at(item, level, quality).into_iter().find(|s| s.key == key);
+        line.map(|l| (l.value, l.changed)).unwrap()
+    };
+    // 5rg1 = "Проклятая роза": its bullet resistance grows with quality, its radiation does not.
+    let resistance = "stalker.artefact_properties.factor.bullet_dmg_factor";
+    let (plain, changed) = value("5rg1", resistance, 0, 100.0);
+    assert!(plain.starts_with('+') && !plain.contains(';') && !changed, "{plain}");
+    let (best, changed) = value("5rg1", resistance, 15, 175.0);
+    assert!(changed && best != plain);
+    let radiation = "stalker.artefact_properties.factor.radiation_accumulation";
+    assert_eq!(value("5rg1", radiation, 15, 175.0), value("5rg1", radiation, 0, 100.0));
+
+    let damage = "core.tooltip.stat_name.damage_type.direct";
+    assert!(!value("0r2g1", damage, 0, 100.0).1 && value("0r2g1", damage, 15, 100.0).1);
+    let ammo = store.get_item("okp24").unwrap();
+    assert!(!is_upgradable(ammo) && is_upgradable(store.get_item("5rg1").unwrap()));
+}
+
+#[test]
+fn test_item_sources_come_from_recipes() {
+    let store = db();
+    // 9A-91 style goods have a barter deal, ammo is crafted on the workbench.
+    let deal = &store.database().barter_settlements[0].recipes[0].item_id;
+    let bought = item_sources(store, deal);
+    assert!(!bought.barter.is_empty() && !bought.barter[0].places.is_empty());
+    let ammo = item_sources(store, "okp24");
+    assert_eq!(ammo.crafts[0].bench, "Верстак");
+    assert!(!ammo.crafts[0].ingredients.is_empty());
+    let material = &ammo.crafts[0].ingredients[0].item_id;
+    assert!(item_sources(store, material).craft_uses.contains(&"okp24".to_string()));
+}
+
+#[test]
+fn test_texts_follow_language_settings() {
+    let path = snapshot_path(Realm::Global);
+    let load = |labels, english_names| {
+        DatabaseStore::load_localized(&path, TextPrefs { labels, english_names }).unwrap()
+    };
+    let weapon = |s: &DatabaseStore| s.get_item("0r2g1").unwrap().clone();
+    let stat = |i: &ItemRecord| {
+        let key = "weapon.tooltip.weapon.info.rate_of_fire";
+        let s = i.numeric_stats.iter().find(|s| s.key == key).unwrap();
+        (s.name.clone(), s.formatted.clone())
+    };
+    let en = weapon(&load(app_i18n::Lang::En, true));
+    assert_eq!(stat(&en).0, "Rate of fire");
+    assert!(stat(&en).1.ends_with("shots/min"));
+    let uk = weapon(&load(app_i18n::Lang::Uk, true));
+    assert_eq!(stat(&uk).0, "Скорострільність");
+    assert_eq!(uk.name, en.name);
+
+    // Every label the app can show has a Ukrainian text.
+    let ru = load(app_i18n::Lang::Ru, false);
+    let mut missing = std::collections::BTreeSet::new();
+    for item in &ru.database().items {
+        let names = item
+            .numeric_stats
+            .iter()
+            .map(|s| &s.name)
+            .chain(item.range_stats.iter().map(|s| &s.name))
+            .chain(item.key_values.iter().map(|s| &s.name));
+        missing.extend(names.filter(|n| !n.is_empty() && !has_uk_label(n)).cloned());
+    }
+    assert!(missing.is_empty(), "no Ukrainian text for {missing:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -159,8 +295,8 @@ fn test_search_exact_id_and_english_name() {
     let by_id = store.search_items("0r2g1", None, None, 5);
     assert_eq!(by_id[0].id, "0r2g1");
 
-    let by_en = store.search_items("Vanguard", Some("armor"), None, 10);
-    assert!(by_en.iter().any(|h| h.id == "0rn7d"));
+    let by_alt = store.search_items("Vanguard", Some("armor"), None, 10);
+    assert!(by_alt.iter().any(|h| h.id == "0rn7d"));
 }
 
 #[test]
@@ -211,24 +347,43 @@ fn test_build_armor_upgrade_increases_ehp() {
     assert!((b0.totals.effective_hp - 100.0 * (100.0 + b0.totals.bullet_resistance) / 100.0).abs() < 0.01);
 }
 
-#[test]
-fn test_build_artefact_quality_and_upgrade_monotonic() {
-    let stat = RangeStat {
+fn range_stat(min: f32, max: f32, tone: Tone) -> RangeStat {
+    RangeStat {
         key: "stalker.artefact_properties.factor.health_bonus".into(),
-        name_ru: "Живучесть".into(),
-        min: 1.615,
-        max: 1.9,
-        formatted_ru: String::new(),
-    };
-    let v0 = interpolate_artefact_stat(&stat, 0.0, 0);
-    let v100 = interpolate_artefact_stat(&stat, 100.0, 0);
-    let v150 = interpolate_artefact_stat(&stat, 150.0, 0);
-    let v150_15 = interpolate_artefact_stat(&stat, 150.0, 15);
+        name: String::new(),
+        name_alt: String::new(),
+        min,
+        max,
+        formatted: String::new(),
+        formatted_alt: String::new(),
+        tone,
+    }
+}
 
-    assert!((v0 - 1.615).abs() < 1e-4);
-    assert!((v100 - 1.9).abs() < 1e-4);
-    assert!((v150 - 2.85).abs() < 1e-4);
-    assert!((v150_15 - 2.85 * 1.30).abs() < 1e-4);
+#[test]
+fn test_artefact_benefits_grow_with_quality_and_level() {
+    let stat = range_stat(1.615, 1.9, Tone::Good);
+    let at = |quality, level| interpolate_artefact_stat(&stat, quality, level);
+    assert!((at(85.0, 0) - 1.615).abs() < 1e-4);
+    assert!((at(100.0, 0) - 1.9).abs() < 1e-4);
+    assert!((at(150.0, 0) - 2.85).abs() < 1e-4);
+    assert!((at(150.0, 15) - 2.85 * 1.30).abs() < 1e-4);
+    // Unique artefacts go up to 190%; nothing in the game rolls above that or below 85%.
+    assert!((at(190.0, 0) - 1.9 * 1.9).abs() < 1e-4);
+    assert_eq!(at(190.0, 0), at(250.0, 0));
+    assert_eq!(at(85.0, 0), at(0.0, 0));
+
+    // A reduction is a benefit too: its best value is the lower end of the range.
+    let cooling = range_stat(-81.6, -69.36, Tone::Good);
+    assert!((interpolate_artefact_stat(&cooling, 100.0, 0) + 81.6).abs() < 1e-3);
+}
+
+#[test]
+fn test_artefact_harm_stops_at_common_quality() {
+    let radiation = range_stat(21.25, 25.0, Tone::Bad);
+    assert!((interpolate_artefact_stat(&radiation, 85.0, 0) - 21.25).abs() < 1e-3);
+    assert_eq!(interpolate_artefact_stat(&radiation, 100.0, 0), 25.0);
+    assert_eq!(interpolate_artefact_stat(&radiation, 175.0, 15), 25.0);
 }
 
 #[test]
@@ -309,66 +464,7 @@ fn test_build_slot_overflow_warning() {
         },
     )
     .unwrap();
-    assert!(res.warnings.iter().any(|w| w.contains("вместимость")));
-}
-
-#[test]
-fn test_compare_builds_deltas() {
-    let store = db();
-    let a = BuildInput {
-        armor_id: Some("0rn7d".into()),
-        armor_upgrade: 0,
-        container_id: Some("9y4q".into()),
-        artefacts: vec![],
-        base_hp: None,
-    };
-    let b = BuildInput {
-        armor_id: Some("0rn7d".into()),
-        armor_upgrade: 15,
-        container_id: Some("9y4q".into()),
-        artefacts: vec![ArtefactSlotInput {
-            item_id: "5rwq".into(),
-            quality_pct: 130.0,
-            upgrade: 15,
-        }],
-        base_hp: None,
-    };
-    let cmp = compare_builds(store, &a, &b).unwrap();
-    let ehp = cmp.deltas.iter().find(|d| d.key == "effective_hp").unwrap();
-    assert!(ehp.delta > 100.0);
-    assert!(ehp.delta_pct > 25.0);
-}
-
-#[test]
-fn test_saved_builds_store_crud_and_bom_safety() {
-    let tmp = std::env::temp_dir().join("stalzone_test_saved_builds.json");
-    let _ = std::fs::remove_file(&tmp);
-
-    // Write UTF-8 BOM empty array manually to verify BOM stripping
-    std::fs::write(&tmp, "\u{feff}[]").unwrap();
-    assert!(list_saved_builds(&tmp).unwrap().is_empty());
-
-    let saved = save_build(
-        &tmp,
-        SavedBuild {
-            id: "b1".into(),
-            name: "Жир-сборка".into(),
-            notes: "КВ".into(),
-            input: BuildInput {
-                armor_id: Some("0rn7d".into()),
-                armor_upgrade: 15,
-                ..Default::default()
-            },
-            updated_at_unix: 0,
-        },
-    )
-    .unwrap();
-    assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].name, "Жир-сборка");
-
-    let after_del = delete_build(&tmp, "b1").unwrap();
-    assert!(after_del.is_empty());
-    let _ = std::fs::remove_file(&tmp);
+    assert!(res.warnings.iter().any(|w| w.contains("влезет")));
 }
 
 // ---------------------------------------------------------------------------
@@ -906,14 +1002,14 @@ fn test_exbo_api_needs_token_graceful_fallback() {
 #[test]
 fn test_icon_url_builder() {
     assert_eq!(
-        icon_url("/icons/weapon/assault_rifle/0r2g1.png"),
+        icon_url(Realm::Ru, "/icons/weapon/assault_rifle/0r2g1.png"),
         "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/weapon/assault_rifle/0r2g1.png"
     );
     assert_eq!(
-        icon_url("icons/other/qyvk.png"),
-        "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/other/qyvk.png"
+        icon_url(Realm::Global, "icons/other/qyvk.png"),
+        "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/global/icons/other/qyvk.png"
     );
-    assert_eq!(icon_url(""), "");
+    assert_eq!(icon_url(Realm::Ru, ""), "");
 }
 
 // ---------------------------------------------------------------------------
@@ -952,12 +1048,11 @@ fn test_build_counter_artefact_reduces_contamination() {
         .items
         .iter()
         .find(|it| {
-            it.artefact.as_ref().is_some_and(|a| {
-                a.stats.iter().any(|s| {
+            it.is_artefact()
+                && it.range_stats.iter().any(|s| {
                     s.key == "stalker.artefact_properties.factor.radiation_accumulation"
                         && s.max < 0.0
                 })
-            })
         })
         .expect("Must find counter-radiation artefact in EXBO DB");
 
@@ -967,12 +1062,11 @@ fn test_build_counter_artefact_reduces_contamination() {
         .items
         .iter()
         .find(|it| {
-            it.artefact.as_ref().is_some_and(|a| {
-                a.stats.iter().any(|s| {
+            it.is_artefact()
+                && it.range_stats.iter().any(|s| {
                     s.key == "stalker.artefact_properties.factor.radiation_accumulation"
                         && s.max > 0.0
                 })
-            })
         })
         .expect("Must find positive-radiation artefact in EXBO DB");
 

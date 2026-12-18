@@ -1,18 +1,19 @@
+use crate::catalog::group_label;
 use crate::schema::NumericStat;
 use crate::search::normalize_text;
 use crate::store::DatabaseStore;
 use crate::{DbError, Result};
+use app_i18n::tr;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompatibleAttachment {
     pub id: String,
-    pub name_ru: String,
-    pub name_en: String,
+    pub name: String,
+    pub name_alt: String,
     pub slot_category: String,
-    pub slot_name_ru: String,
+    pub slot_name: String,
     pub rank: String,
-    pub rank_ru: String,
     pub icon_path: String,
     pub weight: f32,
     pub modifiers: Vec<NumericStat>,
@@ -23,7 +24,7 @@ pub struct CompatibleAttachment {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModuleStatComparison {
     pub key: String,
-    pub label_ru: String,
+    pub label: String,
     pub unit: String,
     pub base_value: f32,
     pub modified_value: f32,
@@ -35,7 +36,7 @@ pub struct ModuleStatComparison {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModulesCalcResult {
     pub weapon_id: String,
-    pub weapon_name_ru: String,
+    pub weapon_name: String,
     pub applied_attachments: Vec<CompatibleAttachment>,
     pub stats: Vec<ModuleStatComparison>,
 }
@@ -54,7 +55,7 @@ pub fn get_compatible_attachments(
     }
 
     let w_key = weapon.name_key.as_str();
-    let w_norm = normalize_text(&weapon.name_ru);
+    let w_norm = normalize_text(&weapon.name);
 
     let mut out = Vec::new();
     for item in &store.database().items {
@@ -65,19 +66,18 @@ pub fn get_compatible_attachments(
         let name_match = !key_match
             && !w_norm.is_empty()
             && att
-                .compatible_weapon_names_ru
+                .compatible_weapon_names
                 .iter()
                 .any(|n| normalize_text(n) == w_norm);
 
         if key_match || name_match {
             out.push(CompatibleAttachment {
                 id: item.id.clone(),
-                name_ru: item.name_ru.clone(),
-                name_en: item.name_en.clone(),
+                name: item.name.clone(),
+                name_alt: item.name_alt.clone(),
                 slot_category: att.slot_category.clone(),
-                slot_name_ru: att.slot_name_ru.clone(),
+                slot_name: group_label(&item.group).to_string(),
                 rank: item.rank.clone(),
-                rank_ru: item.rank_ru.clone(),
                 icon_path: item.icon_path.clone(),
                 weight: item.weight,
                 modifiers: att.modifiers.clone(),
@@ -90,7 +90,7 @@ pub fn get_compatible_attachments(
     out.sort_by(|a, b| {
         a.slot_category
             .cmp(&b.slot_category)
-            .then_with(|| a.name_ru.cmp(&b.name_ru))
+            .then_with(|| a.name.cmp(&b.name))
     });
     Ok(out)
 }
@@ -158,12 +158,11 @@ pub fn calc_modules(
         }
         applied.push(CompatibleAttachment {
             id: item.id.clone(),
-            name_ru: item.name_ru.clone(),
-            name_en: item.name_en.clone(),
+            name: item.name.clone(),
+            name_alt: item.name_alt.clone(),
             slot_category: att.slot_category.clone(),
-            slot_name_ru: att.slot_name_ru.clone(),
+            slot_name: group_label(&item.group).to_string(),
             rank: item.rank.clone(),
-            rank_ru: item.rank_ru.clone(),
             icon_path: item.icon_path.clone(),
             weight: item.weight,
             modifiers: att.modifiers.clone(),
@@ -190,19 +189,19 @@ pub fn calc_modules(
     let mod_clip = clip_override.unwrap_or(w.clip_size) as f32;
 
     let rows: Vec<(&str, &str, &str, f32, f32, bool)> = vec![
-        ("recoil", "Вертикальная отдача", "°", w.recoil, apply_pct(w.recoil, recoil_pct), false),
-        ("horizontal_recoil", "Горизонтальная отдача", "°", base_hrecoil, mod_hrecoil, false),
-        ("recoil_gain", "Нарастание отдачи", "%", w.recoil_gain, apply_pct(w.recoil_gain, recoil_gain_pct), false),
-        ("spread", "Разброс", "°", w.spread, apply_pct(w.spread, spread_pct), false),
-        ("hip_spread", "Разброс от бедра", "°", w.hip_spread, apply_pct(w.hip_spread, hip_spread_pct), false),
-        ("aim_switch", "Прицеливание", "с", w.aim_switch, apply_pct(w.aim_switch, aim_switch_pct), false),
-        ("draw_time", "Доставание", "с", w.draw_time, apply_pct(w.draw_time, draw_time_pct), false),
-        ("reload_time", "Перезарядка", "с", base_reload, mod_reload, false),
-        ("clip_size", "Объём магазина", "шт", base_clip, mod_clip, true),
-        ("stabilization", "Стабилизация", "%", w.stabilization, w.stabilization + stab_add, true),
-        ("speed_modifier", "Скорость передвижения", "%", w.speed_modifier, w.speed_modifier + speed_add, true),
-        ("aiming_speed_modifier", "Скорость в прицеле", "%", w.aiming_speed_modifier, w.aiming_speed_modifier + aim_speed_add, true),
-        ("weight", "Вес", "кг", weapon.weight, weapon.weight + extra_weight, false),
+        ("recoil", tr("Вертикальная отдача", "Vertical recoil", "Вертикальна віддача"), "°", w.recoil, apply_pct(w.recoil, recoil_pct), false),
+        ("horizontal_recoil", tr("Горизонтальная отдача", "Horizontal recoil", "Горизонтальна віддача"), "°", base_hrecoil, mod_hrecoil, false),
+        ("recoil_gain", tr("Нарастание отдачи", "Recoil buildup", "Наростання віддачі"), "%", w.recoil_gain, apply_pct(w.recoil_gain, recoil_gain_pct), false),
+        ("spread", tr("Разброс", "Spread", "Розкид"), "°", w.spread, apply_pct(w.spread, spread_pct), false),
+        ("hip_spread", tr("Разброс от бедра", "Hip-fire spread", "Розкид від стегна"), "°", w.hip_spread, apply_pct(w.hip_spread, hip_spread_pct), false),
+        ("aim_switch", tr("Прицеливание", "Aiming time", "Прицілювання"), tr("с", "s", "с"), w.aim_switch, apply_pct(w.aim_switch, aim_switch_pct), false),
+        ("draw_time", tr("Доставание", "Draw time", "Діставання"), tr("с", "s", "с"), w.draw_time, apply_pct(w.draw_time, draw_time_pct), false),
+        ("reload_time", tr("Перезарядка", "Reload", "Перезаряджання"), tr("с", "s", "с"), base_reload, mod_reload, false),
+        ("clip_size", tr("Объём магазина", "Magazine size", "Об'єм магазину"), tr("шт", "pcs", "шт"), base_clip, mod_clip, true),
+        ("stabilization", tr("Стабилизация", "Stabilization", "Стабілізація"), "%", w.stabilization, w.stabilization + stab_add, true),
+        ("speed_modifier", tr("Скорость передвижения", "Movement speed", "Швидкість пересування"), "%", w.speed_modifier, w.speed_modifier + speed_add, true),
+        ("aiming_speed_modifier", tr("Скорость в прицеле", "Speed while aiming", "Швидкість у прицілі"), "%", w.aiming_speed_modifier, w.aiming_speed_modifier + aim_speed_add, true),
+        ("weight", tr("Вес", "Weight", "Вага"), tr("кг", "kg", "кг"), weapon.weight, weapon.weight + extra_weight, false),
     ];
 
     let stats = rows
@@ -216,7 +215,7 @@ pub fn calc_modules(
             };
             ModuleStatComparison {
                 key: key.to_string(),
-                label_ru: label.to_string(),
+                label: label.to_string(),
                 unit: unit.to_string(),
                 base_value: base,
                 modified_value: modified,
@@ -229,7 +228,7 @@ pub fn calc_modules(
 
     Ok(ModulesCalcResult {
         weapon_id: weapon.id.clone(),
-        weapon_name_ru: weapon.name_ru.clone(),
+        weapon_name: weapon.name.clone(),
         applied_attachments: applied,
         stats,
     })

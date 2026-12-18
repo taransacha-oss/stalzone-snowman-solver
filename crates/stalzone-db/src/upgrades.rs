@@ -1,4 +1,5 @@
 use crate::{DbError, Result};
+use app_i18n::tr;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,7 +199,12 @@ pub fn calc_upgrade(input: &UpgradeInput) -> Result<UpgradeResult> {
     let to = input.to_level.min(15);
     if to <= from {
         return Err(DbError::InvalidInput(
-            "Целевой уровень заточки должен быть выше начального (0..15)".into(),
+            tr(
+                "Нужный уровень должен быть выше текущего",
+                "The target level must be above the current one",
+                "Потрібний рівень має бути вищим за поточний",
+            )
+            .into(),
         ));
     }
 

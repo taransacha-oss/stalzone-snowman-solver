@@ -1,15 +1,15 @@
+use crate::catalog::{group_label, rank_label, CATALOG_PREFIX};
 use crate::schema::{ExboDatabase, ItemRecord};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchHit {
     pub id: String,
-    pub name_ru: String,
-    pub name_en: String,
+    pub name: String,
+    pub name_alt: String,
     pub category: String,
     pub top_category: String,
     pub rank: String,
-    pub rank_ru: String,
     pub icon_path: String,
     pub weight: f32,
     pub score: i32,
@@ -19,14 +19,16 @@ pub struct SearchHit {
 struct SearchEntry {
     index: usize,
     id_norm: String,
-    name_ru_norm: String,
-    name_en_norm: String,
-    name_ru_mask: u64,
-    name_en_mask: u64,
+    name_norm: String,
+    alt_norm: String,
+    name_mask: u64,
+    alt_mask: u64,
     category_norm: String,
     top_category_norm: String,
     rank_norm: String,
-    rank_ru_norm: String,
+    group: String,
+    /// Rank and group names, so "мастер" or "автоматы" also finds items.
+    tag_words: String,
     rank_priority: i32,
 }
 
@@ -111,21 +113,26 @@ impl SearchIndex {
             .iter()
             .enumerate()
             .map(|(index, item)| {
-                let name_ru_norm = normalize_text(&item.name_ru);
-                let name_en_norm = normalize_text(&item.name_en);
-                let name_ru_mask = char_bitmask(&name_ru_norm);
-                let name_en_mask = char_bitmask(&name_en_norm);
+                let name_norm = normalize_text(&item.name);
+                let alt_norm = normalize_text(&item.name_alt);
+                let name_mask = char_bitmask(&name_norm);
+                let alt_mask = char_bitmask(&alt_norm);
                 SearchEntry {
                     index,
                     id_norm: item.id.to_ascii_lowercase(),
-                    name_ru_norm,
-                    name_en_norm,
-                    name_ru_mask,
-                    name_en_mask,
+                    name_norm,
+                    alt_norm,
+                    name_mask,
+                    alt_mask,
                     category_norm: item.category.to_ascii_lowercase(),
                     top_category_norm: item.top_category.to_ascii_lowercase(),
                     rank_norm: item.rank.to_ascii_lowercase(),
-                    rank_ru_norm: normalize_text(&item.rank_ru),
+                    group: item.group.clone(),
+                    tag_words: normalize_text(&format!(
+                        "{} {}",
+                        rank_label(&item.rank),
+                        group_label(&item.group)
+                    )),
                     rank_priority: rank_priority(&item.rank),
                 }
             })
@@ -159,7 +166,9 @@ impl SearchIndex {
 
         for entry in &self.entries {
             if let Some(ref cf) = cat_norm {
-                let matches_cat = if cf.contains('/') {
+                let matches_cat = if let Some(group) = cf.strip_prefix(CATALOG_PREFIX) {
+                    entry.group.strip_prefix(group).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                } else if cf.contains('/') {
                     entry.category_norm == *cf || entry.category_norm.starts_with(cf.as_str())
                 } else {
                     entry.top_category_norm == *cf || entry.category_norm.starts_with(cf.as_str())
@@ -170,7 +179,7 @@ impl SearchIndex {
             }
 
             if let Some(ref rf) = rank_norm {
-                if entry.rank_norm != *rf && entry.rank_ru_norm != *rf {
+                if entry.rank_norm != *rf {
                     continue;
                 }
             }
@@ -203,12 +212,11 @@ impl SearchIndex {
 fn to_hit(item: &ItemRecord, score: i32) -> SearchHit {
     SearchHit {
         id: item.id.clone(),
-        name_ru: item.name_ru.clone(),
-        name_en: item.name_en.clone(),
+        name: item.name.clone(),
+        name_alt: item.name_alt.clone(),
         category: item.category.clone(),
         top_category: item.top_category.clone(),
         rank: item.rank.clone(),
-        rank_ru: item.rank_ru.clone(),
         icon_path: item.icon_path.clone(),
         weight: item.weight,
         score,
@@ -220,7 +228,7 @@ fn score_entry(entry: &SearchEntry, q_norm: &str, tokens: &[(&str, u64)]) -> i32
     if entry.id_norm == q_norm {
         return 1000;
     }
-    if entry.name_ru_norm == q_norm || entry.name_en_norm == q_norm {
+    if entry.name_norm == q_norm || entry.alt_norm == q_norm {
         return 950 + entry.rank_priority;
     }
 
@@ -228,16 +236,18 @@ fn score_entry(entry: &SearchEntry, q_norm: &str, tokens: &[(&str, u64)]) -> i32
     for &(tok, tok_mask) in tokens {
         let mut best_tok = 0i32;
 
-        if (entry.name_ru_mask & tok_mask) == tok_mask {
-            best_tok = best_tok.max(score_field(&entry.name_ru_norm, tok, 0));
+        if (entry.name_mask & tok_mask) == tok_mask {
+            best_tok = best_tok.max(score_field(&entry.name_norm, tok, 0));
         }
-        if best_tok < 800 && (entry.name_en_mask & tok_mask) == tok_mask {
-            best_tok = best_tok.max(score_field(&entry.name_en_norm, tok, -10));
+        if best_tok < 800 && (entry.alt_mask & tok_mask) == tok_mask {
+            best_tok = best_tok.max(score_field(&entry.alt_norm, tok, -10));
         }
         if best_tok == 0 && entry.id_norm.starts_with(tok) {
             best_tok = 680;
         }
-        if best_tok == 0 && (entry.category_norm.contains(tok) || entry.rank_ru_norm.starts_with(tok))
+        if best_tok == 0
+            && (entry.category_norm.contains(tok)
+                || entry.tag_words.split(' ').any(|w| w.starts_with(tok)))
         {
             best_tok = 400;
         }
@@ -248,7 +258,7 @@ fn score_entry(entry: &SearchEntry, q_norm: &str, tokens: &[(&str, u64)]) -> i32
         total += best_tok;
     }
 
-    if entry.name_ru_norm.starts_with(q_norm) || entry.name_en_norm.starts_with(q_norm) {
+    if entry.name_norm.starts_with(q_norm) || entry.alt_norm.starts_with(q_norm) {
         total += 150;
     }
     total + entry.rank_priority * 2

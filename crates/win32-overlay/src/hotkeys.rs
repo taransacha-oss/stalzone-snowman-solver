@@ -2,6 +2,7 @@
 //!
 //! Standard Windows desktop hotkeys only — zero low-level keyboard/mouse hooks.
 
+use app_i18n::trf;
 use std::collections::HashMap;
 use std::ptr::null_mut;
 use std::sync::{mpsc, Arc, Mutex};
@@ -113,20 +114,17 @@ pub fn check_hotkey_conflicts(bindings: &HashMap<String, String>) -> Vec<HotkeyC
                 action: action.clone(),
                 binding: binding.clone(),
                 ok: false,
-                error: Some(format!("Неверный формат «{}»", binding)),
+                error: Some(trf!("{}: такого сочетания нет", "{}: no such combination", "{}: такого сполучення немає", binding)),
             });
             continue;
         };
 
-        if let Some(prev) = seen.get(&(mods, vk)) {
+        if seen.contains_key(&(mods, vk)) {
             results.push(HotkeyCheckResult {
                 action: action.clone(),
                 binding: binding.clone(),
                 ok: false,
-                error: Some(format!(
-                    "Дубликат «{}» (уже назначена для {})",
-                    binding, prev
-                )),
+                error: Some(trf!("{}: уже занята другим действием", "{}: already used by another action", "{}: вже зайнята іншою дією", binding)),
             });
             continue;
         }
@@ -153,12 +151,9 @@ pub fn check_hotkey_conflicts(bindings: &HashMap<String, String>) -> Vec<HotkeyC
             });
         } else {
             let msg = if err_code == ERROR_HOTKEY_ALREADY_REGISTERED {
-                format!("«{}» уже занята другой программой", binding)
+                trf!("{}: занята другой программой", "{}: taken by another program", "{}: зайнята іншою програмою", binding)
             } else {
-                format!(
-                    "«{}» не удалось зарегистрировать (Win32 #{})",
-                    binding, err_code
-                )
+                trf!("{}: Windows отказала, ошибка {}", "{}: Windows refused, error {}", "{}: Windows відмовила, помилка {}", binding, err_code)
             };
             results.push(HotkeyCheckResult {
                 action: action.clone(),
@@ -355,20 +350,17 @@ unsafe fn register_map(
                 action: action.clone(),
                 binding: binding.clone(),
                 ok: false,
-                error: Some(format!("Неверный формат «{}»", binding)),
+                error: Some(trf!("{}: такого сочетания нет", "{}: no such combination", "{}: такого сполучення немає", binding)),
             });
             continue;
         };
 
-        if let Some(prev) = seen.get(&(mods, vk)) {
+        if seen.contains_key(&(mods, vk)) {
             results.push(HotkeyCheckResult {
                 action: action.clone(),
                 binding: binding.clone(),
                 ok: false,
-                error: Some(format!(
-                    "Дубликат «{}» (уже назначена для {})",
-                    binding, prev
-                )),
+                error: Some(trf!("{}: уже занята другим действием", "{}: already used by another action", "{}: вже зайнята іншою дією", binding)),
             });
             continue;
         }
@@ -390,12 +382,9 @@ unsafe fn register_map(
         } else {
             let err_code = GetLastError();
             let msg = if err_code == ERROR_HOTKEY_ALREADY_REGISTERED {
-                format!("«{}» уже занята другой программой", binding)
+                trf!("{}: занята другой программой", "{}: taken by another program", "{}: зайнята іншою програмою", binding)
             } else {
-                format!(
-                    "«{}» не удалось зарегистрировать (Win32 #{})",
-                    binding, err_code
-                )
+                trf!("{}: Windows отказала, ошибка {}", "{}: Windows refused, error {}", "{}: Windows відмовила, помилка {}", binding, err_code)
             };
             results.push(HotkeyCheckResult {
                 action: action.clone(),

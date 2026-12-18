@@ -12,7 +12,7 @@ pub mod window_finder;
 
 pub use capture::ScreenCapture;
 pub use cell_classifier::{CellClassifier, CellDebugInfo};
-pub use grid_detector::{compute_cell_rects, GridDetector};
+pub use grid_detector::{compute_cell_rects, GridDetector, LotteryEvidence};
 pub use image_ops::{bgr_to_hsv_opencv, BgrImage, HsvImage};
 pub use snowman_core::{GridCalibration, DEFAULT_GAP_RATIO};
 pub use state_tracker::{StateTracker, TrackerUpdate};

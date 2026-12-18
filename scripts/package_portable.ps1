@@ -1,13 +1,11 @@
 <#
 .SYNOPSIS
-    Packages Stalzone Master v2.x portable Win64 ZIP and SHA256SUMS.txt.
+    Packages the Skhron portable Win64 ZIP and SHA256SUMS.txt.
 
 .DESCRIPTION
-    Stages StalzoneMaster.exe (plus the StalzoneSnowmanSolver.exe v1.1.0 compatibility shim)
-    together with runtime data (data/exbo_db.zst,
+    Stages Skhron.exe together with runtime data (data/exbo_db_ru.zst, data/exbo_db_global.zst,
     data/opening_book.json), assets/app_icon.ico, LICENSE, and README.md into
-    dist/StalzoneMaster/, creates dist/StalzoneMaster-v<ver>-win64.zip, and
-    writes dist/SHA256SUMS.txt.
+    dist/Skhron/, creates dist/Skhron-v<ver>-win64.zip, and writes dist/SHA256SUMS.txt.
 
     - MSVC CI builds statically link WebView2LoaderStatic.lib -> clean single-exe bundle.
     - Local MinGW/GNU builds dynamically link WebView2Loader.dll -> automatically included
@@ -15,7 +13,7 @@
 
 .EXAMPLE
     pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package_portable.ps1
-    pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package_portable.ps1 -Version 2.0.0 -RequireStaticMsvc
+    pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package_portable.ps1 -Version 1.0.0 -RequireStaticMsvc
     pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package_portable.ps1 -CheckOnly
 #>
 
@@ -65,7 +63,7 @@ function Resolve-AppVersion {
         }
     }
 
-    return "2.0.0"
+    throw "Could not read the app version from src-tauri"
 }
 
 function Resolve-ExecutablePath {
@@ -79,12 +77,12 @@ function Resolve-ExecutablePath {
     }
 
     $candidates = @(
-        (Join-Path $Root "target\release\StalzoneMaster.exe"),
-        (Join-Path $Root "src-tauri\target\release\StalzoneMaster.exe"),
-        (Join-Path $Root "target\x86_64-pc-windows-msvc\release\StalzoneMaster.exe"),
-        (Join-Path $Root "src-tauri\target\x86_64-pc-windows-msvc\release\StalzoneMaster.exe"),
-        (Join-Path $Root "target\x86_64-pc-windows-gnu\release\StalzoneMaster.exe"),
-        (Join-Path $Root "src-tauri\target\x86_64-pc-windows-gnu\release\StalzoneMaster.exe")
+        (Join-Path $Root "target\release\Skhron.exe"),
+        (Join-Path $Root "src-tauri\target\release\Skhron.exe"),
+        (Join-Path $Root "target\x86_64-pc-windows-msvc\release\Skhron.exe"),
+        (Join-Path $Root "src-tauri\target\x86_64-pc-windows-msvc\release\Skhron.exe"),
+        (Join-Path $Root "target\x86_64-pc-windows-gnu\release\Skhron.exe"),
+        (Join-Path $Root "src-tauri\target\x86_64-pc-windows-gnu\release\Skhron.exe")
     )
 
     foreach ($candidate in $candidates) {
@@ -93,7 +91,7 @@ function Resolve-ExecutablePath {
         }
     }
 
-    throw ("Could not find StalzoneMaster.exe in any standard Cargo release target directory:`n - " + ($candidates -join "`n - "))
+    throw ("Could not find Skhron.exe in any standard Cargo release target directory:`n - " + ($candidates -join "`n - "))
 }
 
 function Find-WebView2LoaderDll {
@@ -165,7 +163,7 @@ function New-DeterministicZip {
 }
 
 $ResolvedVersion = Resolve-AppVersion -Root $ProjectRoot -ExplicitVersion $Version
-$BundleName = "StalzoneMaster"
+$BundleName = "Skhron"
 $ZipName = "$BundleName-v$ResolvedVersion-win64.zip"
 $ZipPath = Join-Path $OutputDir $ZipName
 $SumsPath = Join-Path $OutputDir "SHA256SUMS.txt"
@@ -177,7 +175,8 @@ Write-Host "[package_portable] Target zip   : $ZipPath"
 
 # Validate required static inputs
 $requiredInputs = @(
-    @{ Rel = "data\exbo_db.zst";        Required = $true },
+    @{ Rel = "data\exbo_db_ru.zst";     Required = $true },
+    @{ Rel = "data\exbo_db_global.zst"; Required = $true },
     @{ Rel = "data\opening_book.json";  Required = $true },
     @{ Rel = "assets\app_icon.ico";     Required = $true },
     @{ Rel = "LICENSE";                 Required = $true },
@@ -226,18 +225,7 @@ New-Item -ItemType Directory -Path (Join-Path $StageDir "data") -Force | Out-Nul
 New-Item -ItemType Directory -Path (Join-Path $StageDir "assets") -Force | Out-Null
 
 # Copy executable
-Copy-Item -LiteralPath $ResolvedExe -Destination (Join-Path $StageDir "StalzoneMaster.exe") -Force
-
-# Copy the StalzoneSnowmanSolver.exe shim (crates/legacy-launcher). The v1.1.0 updater relaunches
-# that file name after extracting, and old shortcuts point at it; the shim starts StalzoneMaster.exe.
-$LegacyShim = Join-Path $ExeDir "StalzoneSnowmanSolver.exe"
-if (Test-Path -LiteralPath $LegacyShim) {
-    Copy-Item -LiteralPath $LegacyShim -Destination (Join-Path $StageDir "StalzoneSnowmanSolver.exe") -Force
-} elseif ($RequireStaticMsvc) {
-    throw "Missing $LegacyShim (build it with: cargo build --release -p legacy-launcher). Required for the v1.1.0 upgrade path."
-} else {
-    Write-Warning "StalzoneSnowmanSolver.exe shim not found beside the binary; v1.1.0 auto-update would relaunch the old build."
-}
+Copy-Item -LiteralPath $ResolvedExe -Destination (Join-Path $StageDir "Skhron.exe") -Force
 
 # Optional WebView2Loader.dll for local GNU builds only (MSVC statically links it)
 if (($IncludeWebView2Dll -or $IsGnuBuild) -and (-not $RequireStaticMsvc)) {
@@ -251,7 +239,8 @@ if (($IncludeWebView2Dll -or $IsGnuBuild) -and (-not $RequireStaticMsvc)) {
 }
 
 # Copy bundled data, assets, license, and README
-Copy-Item -LiteralPath (Join-Path $ProjectRoot "data\exbo_db.zst")       -Destination (Join-Path $StageDir "data\exbo_db.zst") -Force
+Copy-Item -LiteralPath (Join-Path $ProjectRoot "data\exbo_db_ru.zst")     -Destination (Join-Path $StageDir "data\exbo_db_ru.zst") -Force
+Copy-Item -LiteralPath (Join-Path $ProjectRoot "data\exbo_db_global.zst") -Destination (Join-Path $StageDir "data\exbo_db_global.zst") -Force
 Copy-Item -LiteralPath (Join-Path $ProjectRoot "data\opening_book.json") -Destination (Join-Path $StageDir "data\opening_book.json") -Force
 Copy-Item -LiteralPath (Join-Path $ProjectRoot "assets\app_icon.ico")    -Destination (Join-Path $StageDir "assets\app_icon.ico") -Force
 Copy-Item -LiteralPath (Join-Path $ProjectRoot "LICENSE")                -Destination (Join-Path $StageDir "LICENSE") -Force
@@ -279,7 +268,7 @@ foreach ($entry in $stagedItems) {
     }
 }
 
-# Create portable ZIP with StalzoneMaster/ top-level folder
+# Create portable ZIP with Skhron/ top-level folder
 New-DeterministicZip -SourceDir $StageDir -ZipPath $ZipPath -RootFolderName $BundleName
 
 # Write SHA256SUMS.txt (UTF-8 without BOM, LF newline)
@@ -289,7 +278,7 @@ $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $ZipSizeBytes = (Get-Item -LiteralPath $ZipPath).Length
 $ZipSizeMiB = [math]::Round($ZipSizeBytes / 1MB, 2)
-$ExeSizeMiB = [math]::Round((Get-Item -LiteralPath (Join-Path $StageDir "StalzoneMaster.exe")).Length / 1MB, 2)
+$ExeSizeMiB = [math]::Round((Get-Item -LiteralPath (Join-Path $StageDir "Skhron.exe")).Length / 1MB, 2)
 
 Write-Host "[package_portable] Bundled files:"
 Get-ChildItem -LiteralPath $StageDir -Recurse -File | Sort-Object FullName | ForEach-Object {

@@ -1,203 +1,98 @@
 import { useEffect, useState } from 'react';
-import { Coins } from 'lucide-react';
+import { attempt, NumberField, Tabs } from '../components/ui';
+import { t } from '../lib/i18n';
 import { api } from '../lib/ipc';
 import type { EconomyResult } from '../types/ipc';
 
+type Kind = 'battlepass' | 'arsenal' | 'donate';
+
+const FIELDS: Record<Kind, Array<{ key: string; label: string; min: number; max?: number; step: number; initial: number }>> = {
+  battlepass: [
+    { key: 'current_level', label: t('Уровень сейчас'), min: 0, step: 1, initial: 140 },
+    { key: 'target_level', label: t('Нужный уровень'), min: 1, step: 10, initial: 500 },
+    { key: 'points_per_level', label: t('Очков на уровень'), min: 100, step: 100, initial: 1000 },
+    { key: 'daily_points', label: t('Очков в день'), min: 100, step: 100, initial: 4500 },
+    { key: 'days_left', label: t('Дней до конца сезона'), min: 1, step: 1, initial: 45 },
+  ],
+  arsenal: [
+    { key: 'current_rep', label: t('Репутация сейчас'), min: 0, step: 100, initial: 2400 },
+    { key: 'target_rep', label: t('Нужная репутация'), min: 0, step: 100, initial: 12000 },
+    { key: 'rep_per_item', label: t('Репутации за предмет'), min: 1, step: 10, initial: 250 },
+    { key: 'item_price', label: t('Цена предмета, ₽'), min: 0, step: 10000, initial: 180000 },
+  ],
+  donate: [
+    { key: 'stalcoins', label: t('Цена в STALCOINS'), min: 1, step: 50, initial: 1000 },
+    { key: 'auction_price', label: t('Цена на аукционе, ₽'), min: 0, step: 10000, initial: 1450000 },
+    { key: 'auction_tax_pct', label: t('Комиссия, %'), min: 0, max: 25, step: 1, initial: 5 },
+  ],
+};
+const KINDS = [
+  { id: 'battlepass', label: t('Боевой пропуск') },
+  { id: 'arsenal', label: t('Арсенал') },
+  { id: 'donate', label: 'STALCOINS' },
+] as const;
+const CALC: Record<Kind, (p: Record<string, number>) => Promise<EconomyResult>> = {
+  battlepass: api.calcBattlepass,
+  arsenal: api.calcArsenal,
+  donate: api.calcDonate,
+};
+const ACCENT = { ok: 'var(--ok)', gold: 'var(--gold)', danger: 'var(--danger)' } as const;
+
 export function EconomyPage() {
-  const [tab, setTab] = useState<'battlepass' | 'arsenal' | 'donate'>('battlepass');
-  const [bp, setBp] = useState({ current_level: 140, target_level: 500, points_per_level: 1000, daily_points: 4500 });
-  const [ars, setArs] = useState({ current_rep: 2400, target_rep: 12000, rub_per_rep: 850 });
-  const [don, setDon] = useState({ stalcoins: 1000, auction_price: 1450000, tax_pct: 5 });
+  const [kind, setKind] = useState<Kind>('battlepass');
+  const [values, setValues] = useState<Record<string, number>>(
+    Object.fromEntries(Object.values(FIELDS).flatMap((f) => f.map((x) => [x.key, x.initial]))),
+  );
   const [result, setResult] = useState<EconomyResult | null>(null);
 
   useEffect(() => {
-    if (tab === 'battlepass') api.calcBattlepass(bp).then(setResult);
-    else if (tab === 'arsenal') api.calcArsenal(ars).then(setResult);
-    else api.calcDonate(don).then(setResult);
-  }, [tab, bp, ars, don]);
+    let cancelled = false;
+    const params = Object.fromEntries(FIELDS[kind].map((f) => [f.key, values[f.key]]));
+    attempt(() => CALC[kind](params)).then((r) => !cancelled && r && setResult(r));
+    return () => {
+      cancelled = true;
+    };
+  }, [kind, values]);
 
   return (
     <div className="stack">
-      <div className="pda-tabs" style={{ alignSelf: 'flex-start' }}>
-        <button className={`pda-tab ${tab === 'battlepass' ? 'active' : ''}`} onClick={() => setTab('battlepass')}>
-          Боевой пропуск (БП)
-        </button>
-        <button className={`pda-tab ${tab === 'arsenal' ? 'active' : ''}`} onClick={() => setTab('arsenal')}>
-          Репутация Арсенала
-        </button>
-        <button className={`pda-tab ${tab === 'donate' ? 'active' : ''}`} onClick={() => setTab('donate')}>
-          Донат / STALCOINS ROI
-        </button>
+      <div>
+        <Tabs<Kind> value={kind} options={KINDS} onChange={setKind} />
       </div>
-
       <div className="split-main-side">
-        <div className="pda-panel stack">
-          <div className="pda-panel-header" style={{ marginBottom: 4 }}>
-            <span className="pda-panel-title">
-              <Coins size={14} strokeWidth={1.6} style={{ color: 'var(--gold)' }} />
-              Параметры расчёта
-            </span>
-          </div>
-
-          {tab === 'battlepass' && (
-            <div className="grid-2">
-              <div>
-                <label className="pda-label">Текущий уровень БП</label>
-                <input
-                  type="number"
-                  className="pda-input mono"
-                  style={{ width: '100%' }}
-                  value={bp.current_level}
-                  onChange={(e) => setBp({ ...bp, current_level: Math.max(0, Number(e.target.value)) })}
-                />
-              </div>
-              <div>
-                <label className="pda-label">Целевой уровень БП</label>
-                <input
-                  type="number"
-                  className="pda-input mono"
-                  style={{ width: '100%' }}
-                  value={bp.target_level}
-                  onChange={(e) => setBp({ ...bp, target_level: Math.max(1, Number(e.target.value)) })}
-                />
-              </div>
-              <div>
-                <label className="pda-label">Очков за 1 уровень</label>
-                <input
-                  type="number"
-                  className="pda-input mono"
-                  style={{ width: '100%' }}
-                  value={bp.points_per_level}
-                  onChange={(e) => setBp({ ...bp, points_per_level: Math.max(100, Number(e.target.value)) })}
-                />
-              </div>
-              <div>
-                <label className="pda-label">Фарм очков в день</label>
-                <input
-                  type="number"
-                  className="pda-input mono"
-                  style={{ width: '100%' }}
-                  value={bp.daily_points}
-                  onChange={(e) => setBp({ ...bp, daily_points: Math.max(100, Number(e.target.value)) })}
-                />
-              </div>
-            </div>
-          )}
-
-          {tab === 'arsenal' && (
-            <div className="grid-2">
-              <div>
-                <label className="pda-label">Текущая репутация</label>
-                <input
-                  type="number"
-                  className="pda-input mono"
-                  style={{ width: '100%' }}
-                  value={ars.current_rep}
-                  onChange={(e) => setArs({ ...ars, current_rep: Math.max(0, Number(e.target.value)) })}
-                />
-              </div>
-              <div>
-                <label className="pda-label">Целевая репутация</label>
-                <input
-                  type="number"
-                  className="pda-input mono"
-                  style={{ width: '100%' }}
-                  value={ars.target_rep}
-                  onChange={(e) => setArs({ ...ars, target_rep: Math.max(0, Number(e.target.value)) })}
-                />
-              </div>
-              <div style={{ gridColumn: '1 / -1' }}>
-                <label className="pda-label">Средняя цена 1 ед. репутации (руб.)</label>
-                <input
-                  type="number"
-                  className="pda-input mono"
-                  style={{ width: '100%' }}
-                  value={ars.rub_per_rep}
-                  onChange={(e) => setArs({ ...ars, rub_per_rep: Math.max(1, Number(e.target.value)) })}
-                />
-              </div>
-            </div>
-          )}
-
-          {tab === 'donate' && (
-            <div className="grid-2">
-              <div>
-                <label className="pda-label">Стоимость лота (STALCOINS)</label>
-                <input
-                  type="number"
-                  className="pda-input mono"
-                  style={{ width: '100%' }}
-                  value={don.stalcoins}
-                  onChange={(e) => setDon({ ...don, stalcoins: Math.max(1, Number(e.target.value)) })}
-                />
-              </div>
-              <div>
-                <label className="pda-label">Цена продажи на аукционе (руб.)</label>
-                <input
-                  type="number"
-                  className="pda-input mono"
-                  style={{ width: '100%' }}
-                  value={don.auction_price}
-                  onChange={(e) => setDon({ ...don, auction_price: Math.max(0, Number(e.target.value)) })}
-                />
-              </div>
-              <div style={{ gridColumn: '1 / -1' }}>
-                <label className="pda-label">Комиссия аукциона (%)</label>
-                <input
-                  type="number"
-                  className="pda-input mono"
-                  style={{ width: '100%' }}
-                  value={don.tax_pct}
-                  onChange={(e) => setDon({ ...don, tax_pct: Math.min(25, Math.max(0, Number(e.target.value))) })}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-
         {result && (
           <div className="pda-panel stack">
-            <div className="pda-kpi" style={{ background: 'var(--bg)' }}>
-              <div className="pda-kpi-label">{result.headline_label}</div>
-              <div className="pda-kpi-value" style={{ color: 'var(--gold-bright)', fontSize: 26 }}>
+            <div>
+              <div className="muted">{result.headline_label}</div>
+              <div style={{ fontSize: 42, fontWeight: 700, letterSpacing: '-0.03em', color: 'var(--accent)', lineHeight: 1.2 }}>
                 {result.headline_value}
               </div>
             </div>
-
-            <div className="stack" style={{ gap: 7 }}>
-              {result.rows.map((r) => (
-                <div
-                  key={r.label}
-                  className="row-between"
-                  style={{
-                    padding: '8px 10px',
-                    background: 'var(--bg)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 'var(--radius)',
-                  }}
-                >
-                  <span style={{ color: 'var(--text-muted)' }}>{r.label}</span>
-                  <span
-                    className="mono"
-                    style={{
-                      fontWeight: 700,
-                      color:
-                        r.accent === 'ok'
-                          ? 'var(--ok)'
-                          : r.accent === 'gold'
-                            ? 'var(--gold-bright)'
-                            : r.accent === 'danger'
-                              ? 'var(--danger)'
-                              : 'var(--text)',
-                    }}
-                  >
-                    {r.value}
-                  </span>
-                </div>
-              ))}
-            </div>
+            <table className="pda-table">
+              <tbody>
+                {result.rows.map((r) => (
+                  <tr key={r.label}>
+                    <td className="muted">{r.label}</td>
+                    <td style={{ textAlign: 'right', fontWeight: 650, color: r.accent && ACCENT[r.accent] }}>{r.value}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
+        <div className="pda-panel stack">
+          {FIELDS[kind].map((f) => (
+            <NumberField
+              key={f.key}
+              label={f.label}
+              min={f.min}
+              max={f.max}
+              step={f.step}
+              value={values[f.key]}
+              onChange={(v) => setValues((prev) => ({ ...prev, [f.key]: v }))}
+            />
+          ))}
+        </div>
       </div>
     </div>
   );

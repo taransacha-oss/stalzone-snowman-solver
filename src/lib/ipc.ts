@@ -6,9 +6,9 @@ import type {
   AttachmentItem,
   BarterTarget,
   BarterTreeResult,
-  BenchmarkResult,
   BuildCalcResult,
   BuildInput,
+  CategoryEntry,
   CellState,
   DbMeta,
   DiagnosticsResult,
@@ -19,6 +19,7 @@ import type {
   HideoutRecipe,
   ItemDetail,
   ItemSummary,
+  Language,
   MapPreset,
   MapState,
   MemoryStats,
@@ -42,8 +43,10 @@ import {
   MOCK_APP_INFO,
   MOCK_ATTACHMENTS,
   MOCK_BARTER_TARGETS,
+  MOCK_CATEGORIES,
   MOCK_DB_META,
   MOCK_DIAGNOSTICS,
+  MOCK_EFFECT_LABELS,
   MOCK_HIDEOUT_RECIPES,
   MOCK_ITEMS,
   MOCK_MAP_STATE,
@@ -60,7 +63,7 @@ import {
   mockCalcSensitivity,
   mockCalcTtk,
   mockCalcUpgrade,
-  mockRunBenchmark,
+  mockItemDetail,
   mockSolveBoard,
   toItemSummary,
 } from './mockData';
@@ -70,7 +73,8 @@ export function isTauriEnv(): boolean {
 }
 
 // Local preview state when running outside Tauri (vite dev / headless screenshots)
-let mockConfig: AppConfig = { ...DEFAULT_CONFIG };
+const previewLanguage = new URLSearchParams(window.location.search).get('lang') as Language | null;
+let mockConfig: AppConfig = { ...DEFAULT_CONFIG, language: previewLanguage ?? DEFAULT_CONFIG.language };
 let mockLive: SnowmanLiveState = createInitialSnowmanLive();
 let mockMap: MapState = { ...MOCK_MAP_STATE };
 let mockBuilds: SavedBuild[] = [...MOCK_SAVED_BUILDS];
@@ -122,8 +126,8 @@ export const api = {
 
   createBugReport: (description: string) =>
     call<{ zip_path: string; issue_url: string }>('create_bug_report', { description }, () => ({
-      zip_path: 'data/logs/stalzone_master_diag_v2.0.0.zip',
-      issue_url: 'https://github.com/taransacha-oss/stalzone-master/issues/new?template=bug_report.yml',
+      zip_path: 'data/logs/diagnostic_bundle_v1.0.0.zip',
+      issue_url: 'https://github.com/taransacha-oss/skhron/issues/new?template=bug_report.yml',
     })),
 
   getMemoryStats: () =>
@@ -199,6 +203,7 @@ export const api = {
           coals_saved_vs_random: 0,
           coals_saved_vs_diamond: 0,
         },
+        drops: { total: 0, yellow: 0, green: 0, blue: 0, unknown: 0 },
         detailed: {
           ...mockStats.detailed,
           clicks_histogram: {},
@@ -221,9 +226,6 @@ export const api = {
 
   snowmanGetPatterns: () =>
     call<PatternAnalysis>('snowman_get_patterns', undefined, () => ({ ...MOCK_PATTERNS })),
-
-  snowmanRunBenchmark: (games: number) =>
-    call<BenchmarkResult>('snowman_run_benchmark', { games }, () => mockRunBenchmark(games)),
 
   snowmanSetGameMode: (mode: GameMode) =>
     call<SnowmanLiveState>('snowman_set_game_mode', { mode }, () => {
@@ -261,7 +263,8 @@ export const api = {
     call<ItemSummary[]>('db_search_items', { query, category: category || null, rank: rank || null, limit }, () => {
       const q = query.trim().toLowerCase().replace(/ё/g, 'е');
       return MOCK_ITEMS.filter((item) => {
-        if (category && category !== 'all' && !item.category.startsWith(category)) return false;
+        const folder = category?.replace('@', '').replace('gear', 'armor').replace('storage', 'containers');
+        if (folder && folder !== 'all' && !item.category.startsWith(folder)) return false;
         if (rank && rank !== 'all' && item.rank !== rank) return false;
         if (!q) return true;
         const hay = `${item.name} ${item.category_label} ${item.id}`.toLowerCase().replace(/ё/g, 'е');
@@ -271,20 +274,11 @@ export const api = {
         .map(toItemSummary);
     }),
 
-  dbGetItem: (id: string) =>
-    call<ItemDetail | null>('db_get_item', { id }, () => MOCK_ITEMS.find((i) => i.id === id) ?? null),
+  /** `level` is the upgrade from 0 to 15, `quality` is the artifact quality in percent. */
+  dbGetItem: (id: string, level = 0, quality = 100) =>
+    call<ItemDetail | null>('db_get_item', { id, level, quality }, () => mockItemDetail(id, level, quality)),
 
-  dbListCategories: () =>
-    call<Array<{ id: string; label: string; count: number }>>('db_list_categories', undefined, () => [
-      { id: 'all', label: 'Все категории', count: 2415 },
-      { id: 'weapon', label: 'Оружие', count: 312 },
-      { id: 'armor', label: 'Броня', count: 194 },
-      { id: 'containers', label: 'Контейнеры', count: 42 },
-      { id: 'artefact', label: 'Артефакты', count: 128 },
-      { id: 'attachment', label: 'Модули', count: 486 },
-      { id: 'bullet', label: 'Патроны', count: 74 },
-      { id: 'medicine', label: 'Медицина', count: 65 },
-    ]),
+  dbListCategories: () => call<CategoryEntry[]>('db_list_categories', undefined, () => MOCK_CATEGORIES),
 
   calcBuild: (input: BuildInput) =>
     call<BuildCalcResult>('calc_build', { input }, () => mockCalcBuild(input)),
@@ -318,7 +312,14 @@ export const api = {
     call<TtkResult>('calc_ttk', { input }, () => mockCalcTtk(input)),
 
   getCompatibleAttachments: (weaponId: string) =>
-    call<AttachmentItem[]>('get_compatible_attachments', { weaponId }, () => [...MOCK_ATTACHMENTS]),
+    call<AttachmentItem[]>('get_compatible_attachments', { weaponId }, () =>
+      MOCK_ATTACHMENTS.map(({ modifiers, ...a }) => ({
+        ...a,
+        effects: Object.entries(modifiers)
+          .filter(([key]) => key in MOCK_EFFECT_LABELS)
+          .map(([key, v]) => `${MOCK_EFFECT_LABELS[key]} ${v > 0 ? '+' : ''}${v}%`),
+      })),
+    ),
 
   calcModules: (weaponId: string, attachmentIds: string[]) =>
     call<ModuleCalcResult>('calc_modules', { weaponId, attachmentIds }, () => mockCalcModules(weaponId, attachmentIds)),
@@ -379,7 +380,8 @@ export const api = {
       return true;
     }),
 
-  exboApiAuction: (itemId: string, region = 'ru') =>
+  /** Without a region the one from the settings is used. */
+  exboApiAuction: (itemId: string, region?: string) =>
     call<ExboApiAuctionResult>('exbo_api_auction', { itemId, region }, () => {
       if (!mockConfig.exbo_api_token.trim()) {
         return {
@@ -397,7 +399,7 @@ export const api = {
       };
     }),
 
-  exboApiCharacter: (name: string, region = 'ru') =>
+  exboApiCharacter: (name: string, region?: string) =>
     call<ExboApiCharacterResult>('exbo_api_character', { name, region }, () => {
       if (!mockConfig.exbo_api_token.trim()) {
         return {

@@ -1,51 +1,40 @@
-import { useState } from 'react';
-import { Box, Crosshair, Disc, Package, Shield, Wrench } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Backpack, Box, Crosshair, Gem, Package, Shield, Wrench, type LucideIcon } from 'lucide-react';
+
+const CACHE_BASE = 'http://szcache.localhost';
+const REMOTE_BASE = 'https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main';
+
+const FALLBACKS: Array<[string, LucideIcon]> = [
+  ['weapon', Crosshair],
+  ['armor', Shield],
+  ['artefact', Gem],
+  ['containers', Box],
+  ['backpacks', Backpack],
+  ['attachment', Wrench],
+];
 
 interface ItemIconProps {
   src?: string;
   category?: string;
+  rank?: string;
   size?: number;
 }
 
-export function ItemIcon({ src, category = '', size = 34 }: ItemIconProps) {
-  const [failed, setFailed] = useState(false);
+export function ItemIcon({ src = '', category = '', rank = '', size = 56 }: ItemIconProps) {
+  // The local cache may be unable to fetch, so GitHub is tried before the drawn placeholder.
+  const sources = src.startsWith(CACHE_BASE) ? [src, src.replace(CACHE_BASE, REMOTE_BASE)] : src ? [src] : [];
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => setAttempt(0), [src]);
 
-  const renderFallback = () => {
-    const iconSize = Math.max(14, Math.round(size * 0.52));
-    if (category.startsWith('weapon')) return <Crosshair size={iconSize} strokeWidth={1.6} />;
-    if (category.startsWith('armor')) return <Shield size={iconSize} strokeWidth={1.6} />;
-    if (category.startsWith('artefact')) return <Disc size={iconSize} strokeWidth={1.6} />;
-    if (category.startsWith('containers')) return <Box size={iconSize} strokeWidth={1.6} />;
-    if (category.startsWith('attachment')) return <Wrench size={iconSize} strokeWidth={1.6} />;
-    return <Package size={iconSize} strokeWidth={1.6} />;
-  };
+  const Fallback = FALLBACKS.find(([prefix]) => category.startsWith(prefix))?.[1] ?? Package;
 
   return (
-    <div
-      style={{
-        width: size,
-        height: size,
-        minWidth: size,
-        background: 'var(--bg)',
-        border: '1px solid var(--border)',
-        borderRadius: 'var(--radius)',
-        display: 'grid',
-        placeItems: 'center',
-        color: 'var(--text-muted)',
-        overflow: 'hidden',
-      }}
-    >
-      {src && !failed ? (
-        <img
-          src={src}
-          alt=""
-          loading="lazy"
-          onError={() => setFailed(true)}
-          style={{ width: '84%', height: '84%', objectFit: 'contain' }}
-        />
+    <span className={`item-icon ${rank ? `rank-${rank}` : ''}`} style={{ width: size, height: size }}>
+      {sources[attempt] ? (
+        <img src={sources[attempt]} alt="" loading="lazy" draggable={false} onError={() => setAttempt((a) => a + 1)} />
       ) : (
-        renderFallback()
+        <Fallback size={Math.round(size * 0.44)} strokeWidth={1.5} />
       )}
-    </div>
+    </span>
   );
 }

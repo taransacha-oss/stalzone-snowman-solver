@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/app-i18n",
     "crates/snowman-core",
     "crates/snowman-vision",
     "crates/stalzone-db",
     "crates/win32-overlay",
-    "crates/legacy-launcher",
     "src-tauri",
 ]
 

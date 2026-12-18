@@ -1,5 +1,5 @@
 //! Native passive Win32 overlay, calibrator, global hotkeys, and single-instance mutex crate
-//! for **Stalzone Master v2.0.0**.
+//! for **Skhron**.
 //!
 //! Strictly uses standard documented Windows desktop APIs only.
 
@@ -48,7 +48,7 @@ mod tests {
     #[test]
     fn test_single_instance_mutex_blocks_second_and_releases_cleanly() {
         let mutex_name = format!(
-            "Local\\StalzoneMaster_TestMutex_{}",
+            "Local\\Skhron_TestMutex_{}",
             std::process::id()
         );
         {

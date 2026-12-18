@@ -6,7 +6,7 @@ use std::time::Instant;
 use snowman_core::{BoardState, CellObservation, GridCalibration, Rarity, SnowmanSolver};
 use snowman_vision::{
     compute_cell_rects, compute_relative_grid_offset, translate_grid_calibration, BgrImage,
-    CellClassifier, CellDebugInfo, GridDetector, ScreenCapture, StateTracker, Win32WindowApi,
+    CellClassifier, CellDebugInfo, GridDetector, LotteryEvidence, ScreenCapture, StateTracker, Win32WindowApi,
     WindowFinder, VALID_WINDOW_MODES,
 };
 
@@ -827,4 +827,97 @@ fn test_state_tracker_monotonic_anti_tooltip_reset_and_full_reveal() {
     let u_reset = tracker.process_frame(&base_frame, 30);
     assert!(u_reset.board_changed);
     assert_eq!(u_reset.board.opened_count(), 0);
+}
+
+/// Gray clouds crossed by bright grid lines, like the in-game world map at high zoom.
+fn render_cloudy_world_map(w: usize, h: usize, line_step: usize, offset: (usize, usize)) -> BgrImage {
+    let mut img = BgrImage::filled(w, h, [0, 0, 0]);
+    for y in 0..h {
+        for x in 0..w {
+            let wave = ((x as f64) / 170.0).sin() * 14.0 + ((y as f64) / 130.0).cos() * 12.0;
+            let base = (126.0 + wave) as u8;
+            let on_line = (x + line_step - offset.0 % line_step) % line_step < 2
+                || (y + line_step - offset.1 % line_step) % line_step < 2;
+            let v = if on_line { 226 } else { base };
+            img.set_pixel(x, y, [v, v, v.saturating_sub(4)]);
+        }
+    }
+    img
+}
+
+/// Calibration saved on a 1920x1080 screen with the lottery open.
+fn full_hd_calibration() -> GridCalibration {
+    GridCalibration::with_gaps(593, 257, 735, 610, 0.097, 0.097)
+}
+
+#[test]
+fn test_world_map_never_shows_overlay_or_changes_board() {
+    let clf = CellClassifier::new();
+    let cal = full_hd_calibration();
+    let rects = compute_cell_rects(&cal, 0, 0);
+
+    let map = render_cloudy_world_map(1920, 1080, 124, (593, 257));
+    let (map_infos, map_valid) = clf.classify_board(&map, &rects);
+    assert!(
+        map_valid >= 21,
+        "the frame must pass the plain cell count to reproduce the bug, valid={map_valid}"
+    );
+    let map_ev = LotteryEvidence::measure(&map, &cal, &map_infos);
+    assert!(!map_ev.is_lottery(), "world map taken for the lottery: {map_ev:?}");
+
+    let mut tracker = StateTracker::new(Arc::new(SnowmanSolver::new(None, false)));
+    for _ in 0..12 {
+        let upd = tracker.process_live_frame(&map_infos, map_valid, &map_ev);
+        assert!(!upd.lottery_visible);
+        assert_eq!(upd.board.opened_count(), 0);
+    }
+
+    // The real board appears on the second frame, and the map opened over it hides the overlay.
+    let (board, board_cal, _) = render_synthetic_lottery_board(1440, 900, 420, 160, 100);
+    let (infos, valid) = clf.classify_board(&board, &compute_cell_rects(&board_cal, 0, 0));
+    let ev = LotteryEvidence::measure(&board, &board_cal, &infos);
+    assert!(ev.is_lottery(), "lottery not recognised: {ev:?}");
+    assert!(!tracker.process_live_frame(&infos, valid, &ev).lottery_visible);
+    let mut shown = tracker.process_live_frame(&infos, valid, &ev);
+    assert!(shown.lottery_visible);
+    for _ in 0..3 {
+        shown = tracker.process_live_frame(&infos, valid, &ev);
+    }
+    assert!(shown.board.opened_count() > 0);
+
+    let _ = tracker.process_live_frame(&map_infos, map_valid, &map_ev);
+    let hidden = tracker.process_live_frame(&map_infos, map_valid, &map_ev);
+    assert!(!hidden.lottery_visible, "the overlay must hide after two map frames");
+    assert_eq!(hidden.board, shown.board, "the map must not change the tracked board");
+}
+
+#[test]
+fn test_real_lottery_screens_keep_evidence_under_filters() {
+    let Some(dir) = screenshots_dir() else {
+        println!("STALZONE_TEST_SCREENSHOTS_DIR not set; skipping real-screenshot assertions (CI mode)");
+        return;
+    };
+    let clf = CellClassifier::new();
+    let det = GridDetector::new(clf);
+    for name in [
+        "media_1797290601746_07196899.jpg",
+        "media_1797290741151_4ca4b1f6.jpg",
+    ] {
+        let img = load_bgr(&dir.join(name));
+        let cal = det.detect_grid(&img, (0, 0), None).expect("grid");
+        let rects = compute_cell_rects(&cal, 0, 0);
+        for (label, variant) in [
+            ("plain", img.clone()),
+            ("gamma=0.75", apply_gamma(&img, 0.75)),
+            ("gamma=1.25", apply_gamma(&img, 1.25)),
+            ("mult=0.80", apply_mult(&img, 0.80)),
+            ("mult=1.20", apply_mult(&img, 1.20)),
+            ("night_light_30", apply_channel_scale(&img, 0.78, 0.93, 1.0)),
+            ("freestyle_cool", apply_channel_scale(&img, 1.08, 1.0, 0.88)),
+        ] {
+            let (infos, _) = clf.classify_board(&variant, &rects);
+            let ev = LotteryEvidence::measure(&variant, &cal, &infos);
+            assert!(ev.is_lottery(), "{name} {label}: {ev:?}");
+        }
+    }
 }

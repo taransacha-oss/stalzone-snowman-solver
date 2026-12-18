@@ -1,10 +1,11 @@
 use crate::builds::BuildInput;
-use crate::compiler::{read_snapshot, read_snapshot_bytes};
-use crate::schema::{CategoryCount, DbMeta, ExboDatabase, ItemRecord};
-use crate::search::{normalize_text, SearchHit, SearchIndex};
+use crate::compiler::read_snapshot;
+use crate::localize::{localize, TextPrefs};
+use crate::schema::{DbMeta, ExboDatabase, ItemRecord};
+use crate::search::{SearchHit, SearchIndex};
 use crate::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
@@ -15,58 +16,36 @@ pub struct DatabaseStore {
     db: ExboDatabase,
     search: SearchIndex,
     id_to_idx: HashMap<String, usize>,
-    name_key_to_idx: HashMap<String, usize>,
-    name_ru_norm_to_idx: HashMap<String, usize>,
-    categories: Vec<CategoryCount>,
 }
 
 impl DatabaseStore {
+    /// Opens a compiled database as it is in the file: Russian texts first.
     pub fn from_database(db: ExboDatabase) -> Self {
+        Self::localized(db, TextPrefs::default())
+    }
+
+    pub fn localized(mut db: ExboDatabase, prefs: TextPrefs) -> Self {
+        localize(&mut db, prefs);
         let search = SearchIndex::build(&db);
-        let mut id_to_idx = HashMap::with_capacity(db.items.len());
-        let mut name_key_to_idx = HashMap::with_capacity(db.items.len());
-        let mut cat_counts: BTreeMap<String, usize> = BTreeMap::new();
-
-        for (idx, item) in db.items.iter().enumerate() {
-            id_to_idx.insert(item.id.clone(), idx);
-            if !item.name_key.is_empty() {
-                name_key_to_idx.entry(item.name_key.clone()).or_insert(idx);
-            }
-            *cat_counts.entry(item.category.clone()).or_insert(0) += 1;
-        }
-
-        let categories = cat_counts
-            .into_iter()
-            .map(|(category, count)| {
-                let top_category = category.split('/').next().unwrap_or("other").to_string();
-                let label_ru = category_label_ru(&category).to_string();
-                CategoryCount {
-                    category,
-                    top_category,
-                    label_ru,
-                    count,
-                }
-            })
+        let id_to_idx = db
+            .items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| (item.id.clone(), idx))
             .collect();
-
         Self {
             db,
             search,
             id_to_idx,
-            name_key_to_idx,
-            name_ru_norm_to_idx: HashMap::new(),
-            categories,
         }
     }
 
     pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let db = read_snapshot(path)?;
-        Ok(Self::from_database(db))
+        Ok(Self::from_database(read_snapshot(path)?))
     }
 
-    pub fn load_from_bytes(bytes: &[u8]) -> Result<Self> {
-        let db = read_snapshot_bytes(bytes)?;
-        Ok(Self::from_database(db))
+    pub fn load_localized<P: AsRef<Path>>(path: P, prefs: TextPrefs) -> Result<Self> {
+        Ok(Self::localized(read_snapshot(path)?, prefs))
     }
 
     pub fn database(&self) -> &ExboDatabase {
@@ -81,23 +60,6 @@ impl DatabaseStore {
         self.id_to_idx.get(id).map(|&idx| &self.db.items[idx])
     }
 
-    pub fn get_item_by_name_key(&self, key: &str) -> Option<&ItemRecord> {
-        self.name_key_to_idx
-            .get(key)
-            .map(|&idx| &self.db.items[idx])
-    }
-
-    pub fn get_item_by_norm_name(&self, name: &str) -> Option<&ItemRecord> {
-        let norm = normalize_text(name);
-        if let Some(&idx) = self.name_ru_norm_to_idx.get(&norm) {
-            return Some(&self.db.items[idx]);
-        }
-        self.db
-            .items
-            .iter()
-            .find(|item| normalize_text(&item.name_ru) == norm)
-    }
-
     pub fn search_items(
         &self,
         query: &str,
@@ -107,52 +69,6 @@ impl DatabaseStore {
     ) -> Vec<SearchHit> {
         self.search
             .search(&self.db, query, category_filter, rank_filter, limit)
-    }
-
-    pub fn list_categories(&self) -> &[CategoryCount] {
-        &self.categories
-    }
-}
-
-pub fn category_label_ru(cat: &str) -> &'static str {
-    match cat {
-        "weapon/assault_rifle" => "Автоматы",
-        "weapon/sniper_rifle" => "Снайперские винтовки",
-        "weapon/submachine_gun" => "Пистолеты-пулемёты",
-        "weapon/shotgun_rifle" => "Дробовики",
-        "weapon/machine_gun" => "Пулемёты",
-        "weapon/pistol" => "Пистолеты",
-        "weapon/melee" => "Ближний бой",
-        "weapon/device" => "Устройства",
-        "weapon/heavy" => "Тяжёлое оружие",
-        "armor/combat" => "Боевые костюмы",
-        "armor/combined" => "Комбинированные костюмы",
-        "armor/scientist" => "Научные костюмы",
-        "armor/clothes" => "Одежда",
-        "armor/device" => "Бронеустройства",
-        "artefact/electrophysical" => "Электрофизические артефакты",
-        "artefact/thermal" => "Термические артефакты",
-        "artefact/gravity" => "Гравитационные артефакты",
-        "artefact/biochemical" => "Биохимические артефакты",
-        "artefact/other_arts" => "Прочие артефакты",
-        "containers" => "Контейнеры",
-        "backpacks" => "Рюкзаки",
-        "bullet" => "Патроны",
-        "grenade" => "Гранаты",
-        "attachment/barrel" => "Надульники и глушители",
-        "attachment/collimator_sights" => "Прицелы",
-        "attachment/mag" => "Магазины",
-        "attachment/handgrips" => "Рукоятки",
-        "attachment/forend" => "Цевья",
-        "attachment/accessory" => "ЛЦУ и тактические блоки",
-        "attachment/butt" => "Приклады",
-        "attachment/other" => "Прочие обвесы",
-        "supply/medicine" => "Медицина",
-        "supply/food" => "Еда",
-        "supply/drink" => "Напитки",
-        "misc" => "Разное",
-        "other" => "Прочее",
-        _ => "Предметы",
     }
 }
 

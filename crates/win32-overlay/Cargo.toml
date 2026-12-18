@@ -1,11 +1,12 @@
 [package]
 name = "win32-overlay"
-version = "2.0.0"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
-description = "Native passive Win32 click-through GDI overlay, calibrator, global hotkeys, and single-instance guard for Stalzone Master"
+description = "Native passive Win32 click-through GDI overlay, calibrator, global hotkeys, and single-instance guard"
 
 [dependencies]
+app-i18n = { path = "../app-i18n" }
 serde = { version = "1", features = ["derive"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",

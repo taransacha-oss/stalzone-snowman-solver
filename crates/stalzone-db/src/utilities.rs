@@ -1,4 +1,5 @@
 use crate::{DbError, Result};
+use app_i18n::tr;
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -90,18 +91,18 @@ pub struct SensitivityResult {
 pub fn calc_sensitivity(input: &SensitivityInput) -> Result<SensitivityResult> {
     if !input.sensitivity.is_finite() || input.sensitivity <= 0.0 {
         return Err(DbError::InvalidInput(
-            "Чувствительность должна быть положительным числом".into(),
+            tr("Чувствительность должна быть больше нуля", "Sensitivity must be above zero", "Чутливість має бути більшою за нуль").into(),
         ));
     }
     if !input.dpi.is_finite() || input.dpi <= 0.0 {
         return Err(DbError::InvalidInput(
-            "DPI должен быть положительным числом".into(),
+            tr("DPI должен быть больше нуля", "DPI must be above zero", "DPI має бути більшим за нуль").into(),
         ));
     }
     let target_dpi = input.target_dpi.unwrap_or(input.dpi);
     if !target_dpi.is_finite() || target_dpi <= 0.0 {
         return Err(DbError::InvalidInput(
-            "Целевой DPI должен быть положительным числом".into(),
+            tr("DPI должен быть больше нуля", "DPI must be above zero", "DPI має бути більшим за нуль").into(),
         ));
     }
 
@@ -150,7 +151,7 @@ pub struct PdaTextSegment {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PdaColorPreset {
     pub id: String,
-    pub label_ru: String,
+    pub label: String,
     pub color_hex: String,
 }
 
@@ -176,14 +177,14 @@ pub struct PdaFormatResult {
 
 pub fn default_pda_presets() -> Vec<PdaColorPreset> {
     vec![
-        PdaColorPreset { id: "default".into(), label_ru: "Стандартный".into(), color_hex: "#E6ECF5".into() },
-        PdaColorPreset { id: "legend".into(), label_ru: "Легендарный".into(), color_hex: "#F5B942".into() },
-        PdaColorPreset { id: "master".into(), label_ru: "Мастерский".into(), color_hex: "#E04F5F".into() },
-        PdaColorPreset { id: "veteran".into(), label_ru: "Ветеранский".into(), color_hex: "#B85CE6".into() },
-        PdaColorPreset { id: "stalker".into(), label_ru: "Сталкерский".into(), color_hex: "#4D88C4".into() },
-        PdaColorPreset { id: "newbie".into(), label_ru: "Новичковый".into(), color_hex: "#3CA374".into() },
-        PdaColorPreset { id: "amber".into(), label_ru: "КПК Янтарь".into(), color_hex: "#D99A2B".into() },
-        PdaColorPreset { id: "muted".into(), label_ru: "Серый".into(), color_hex: "#8592A6".into() },
+        PdaColorPreset { id: "default".into(), label: "Стандартный".into(), color_hex: "#E6ECF5".into() },
+        PdaColorPreset { id: "legend".into(), label: "Легендарный".into(), color_hex: "#F5B942".into() },
+        PdaColorPreset { id: "master".into(), label: "Мастерский".into(), color_hex: "#E04F5F".into() },
+        PdaColorPreset { id: "veteran".into(), label: "Ветеранский".into(), color_hex: "#B85CE6".into() },
+        PdaColorPreset { id: "stalker".into(), label: "Сталкерский".into(), color_hex: "#4D88C4".into() },
+        PdaColorPreset { id: "newbie".into(), label: "Новичковый".into(), color_hex: "#3CA374".into() },
+        PdaColorPreset { id: "amber".into(), label: "КПК Янтарь".into(), color_hex: "#D99A2B".into() },
+        PdaColorPreset { id: "muted".into(), label: "Серый".into(), color_hex: "#8592A6".into() },
     ]
 }
 

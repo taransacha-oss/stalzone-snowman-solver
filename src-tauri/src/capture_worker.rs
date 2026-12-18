@@ -6,6 +6,7 @@
 //!   monotonic `StateTracker`, Bayesian `SnowmanSolver`, live `LotteryOverlay` updates, and
 //!   `snowman:state` Tauri events (emitted ONLY when the `main` WebView2 window exists!).
 
+use app_i18n::{tr, trf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -15,10 +16,11 @@ use serde::{Deserialize, Serialize};
 use snowman_core::{
     orthogonal_neighbors, tables, BoardAnalyticsStore, BoardState, CellObservation,
     GridCalibration, MoveTrace, Rarity, SnowmanSolver, SolverResult, StatsStore, NUM_CELLS,
+    NUM_LEGENDARIES,
 };
 use snowman_vision::{
     compute_cell_rects, compute_relative_grid_offset, translate_grid_calibration, CellClassifier,
-    GridDetector, ScreenCapture, StateTracker, WindowFinder,
+    GridDetector, LotteryEvidence, ScreenCapture, StateTracker, WindowFinder,
 };
 use tauri::{AppHandle, Emitter, Manager};
 use win32_overlay::{LotteryOverlay, OverlayGridRect, OverlayRecommendation, OverlayState};
@@ -172,9 +174,9 @@ pub fn solve_to_ui_result(
         };
 
         let reason = if mv.is_guaranteed {
-            Some("100% гарантированная жёлтая".to_string())
+            Some(tr("Точно приз", "A sure prize", "Точно приз").to_string())
         } else if mv.is_probe {
-            Some("Разведочный ход (макс. снижение энтропии)".to_string())
+            Some(tr("Разведка: больше всего подскажет о поле", "Scouting: tells the most about the board", "Розвідка: найбільше підкаже про поле").to_string())
         } else {
             None
         };
@@ -295,7 +297,15 @@ pub fn build_overlay_state(
         clicks_made: board.opened_count() as u8,
         expected_total_clicks: (board.opened_count() as f64) + res.expected_remaining_clicks,
         recommendations: recs,
-        hotkeys_hint: format!("[{}] Мини  [{}] Скрыть  [{}] Сетка  [{}] Меню", f7, f8, f9, f10),
+        hotkeys_hint: trf!(
+            "{} вид    {} пауза    {} поле    {} меню",
+            "{} view    {} pause    {} grid    {} menu",
+            "{} вигляд    {} пауза    {} поле    {} меню",
+            f7,
+            f8,
+            f9,
+            f10
+        ),
     }
 }
 
@@ -311,6 +321,55 @@ struct LiveShared {
     autodetect_pending: bool,
     reset_pending: bool,
     move_trace: Vec<MoveTrace>,
+    /// The board on the screen was marked by the player, not read from the game.
+    marked_by_hand: bool,
+}
+
+/// Keeps the list of opened cells in step with the board, in the order they were opened.
+/// `advice` is what the solver said about the previous board.
+fn trace_moves(
+    trace: &mut Vec<MoveTrace>,
+    old: &BoardState,
+    new: &BoardState,
+    advice: &SolverResult,
+) {
+    trace.retain(|m| new.cells[m.cell].opened);
+    for (cell, obs) in new.cells.iter().enumerate().filter(|(_, c)| c.opened) {
+        let (bg, border) = (obs.bg.as_str().to_string(), obs.border.as_str().to_string());
+        if let Some(known) = trace.iter_mut().find(|m| m.cell == cell) {
+            known.bg = bg;
+            known.border = border;
+        } else if !old.cells[cell].opened {
+            trace.push(MoveTrace {
+                step: 0,
+                cell,
+                bg,
+                border,
+                prob_before: advice.probs.get(cell).copied().unwrap_or(0.0),
+                was_solver_best: advice.best_move.as_ref().is_some_and(|m| m.index == cell),
+            });
+        }
+    }
+    for (i, m) in trace.iter_mut().enumerate() {
+        m.step = i + 1;
+    }
+}
+
+/// When the last prize is found the game may show the whole card at once.
+/// Only the cells the player paid for stay in the list.
+fn trim_to_clicks(trace: &mut Vec<MoveTrace>, known_before: usize, clicks: usize) {
+    if trace.len() <= clicks || known_before > clicks {
+        return;
+    }
+    let last_prizes: Vec<MoveTrace> = trace
+        .drain(known_before..)
+        .filter(|m| m.bg == Rarity::Yellow.as_str())
+        .collect();
+    trace.extend(last_prizes);
+    trace.truncate(clicks);
+    for (i, m) in trace.iter_mut().enumerate() {
+        m.step = i + 1;
+    }
 }
 
 /// Managed background CV + Solver + Overlay worker.
@@ -319,6 +378,7 @@ pub struct CaptureWorker {
     solver: Arc<SnowmanSolver>,
     overlay: Arc<Mutex<LotteryOverlay>>,
     config: Arc<Mutex<AppConfig>>,
+    stats: Arc<Mutex<StatsStore>>,
     analytics: Arc<Mutex<BoardAnalyticsStore>>,
     paths: AppPaths,
     app: AppHandle,
@@ -393,6 +453,7 @@ impl CaptureWorker {
             autodetect_pending: false,
             reset_pending: false,
             move_trace: Vec::new(),
+            marked_by_hand: false,
         }));
 
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -408,7 +469,7 @@ impl CaptureWorker {
         let w_stop = Arc::clone(&stop_flag);
 
         let join_handle = thread::Builder::new()
-            .name("stalzone-capture-worker".to_string())
+            .name("skhron-capture-worker".to_string())
             .spawn(move || {
                 capture_loop(
                     w_app,
@@ -429,6 +490,7 @@ impl CaptureWorker {
             solver,
             overlay,
             config,
+            stats,
             analytics,
             paths,
             app,
@@ -474,7 +536,10 @@ impl CaptureWorker {
         let ui_res = solve_to_ui_result(&self.solver, &board, &res);
 
         let (live_snap, ov_state) = {
-            let mut g = self.shared.lock().unwrap();
+            let mut guard = self.shared.lock().unwrap();
+            let g = &mut *guard;
+            trace_moves(&mut g.move_trace, &g.board, &board, &g.solver_result);
+            g.marked_by_hand = true;
             g.board = board.clone();
             g.solver_result = res.clone();
             g.ui_state.board = ui_res.cells.clone();
@@ -500,7 +565,44 @@ impl CaptureWorker {
         ui_res
     }
 
+    /// Puts a card the player marked by hand into the statistics once all its prizes are found.
+    /// A board the game cannot produce is a marking mistake and stays out.
+    fn save_marked_card(&self) {
+        let (board, moves, mode) = {
+            let mut g = self.shared.lock().unwrap();
+            let finished = g.board.found_legendaries() == NUM_LEGENDARIES && g.solver_result.consistent;
+            if !g.marked_by_hand || !finished {
+                return;
+            }
+            g.marked_by_hand = false;
+            (
+                g.board.clone(),
+                std::mem::take(&mut g.move_trace),
+                g.ui_state.detected_mode.clone(),
+            )
+        };
+        let clicks = board.opened_count();
+        if let Ok(mut st) = self.stats.lock() {
+            let _ = st.add_card(clicks, &mode, 0.0, "manual");
+        }
+        if let Ok(mut an) = self.analytics.lock() {
+            let _ = an.add_board(
+                &board.yellow_indices(),
+                clicks,
+                &mode,
+                Some(&board.red_indices()),
+                false,
+                moves,
+                0,
+                0.0,
+                "manual",
+                0.0,
+            );
+        }
+    }
+
     pub fn reset_board(&self) -> UiSnowmanLiveState {
+        self.save_marked_card();
         let board = BoardState::new();
         let res = self.solver.solve(&board, true);
         let ui_res = solve_to_ui_result(&self.solver, &board, &res);
@@ -511,6 +613,7 @@ impl CaptureWorker {
             g.solver_result = res;
             g.reset_pending = true;
             g.move_trace.clear();
+            g.marked_by_hand = false;
             g.ui_state.board = ui_res.cells.clone();
             g.ui_state.solve = ui_res;
             g.ui_state.conflict_message = None;
@@ -656,13 +759,18 @@ impl CaptureWorker {
 
         let img = match cap.grab_region(cap_x, cap_y, cap_w, cap_h) {
             Ok(i) => i,
-            Err(e) => return (false, format!("Ошибка захвата экрана: {}", e)),
+            Err(e) => return (false, trf!("Не получилось прочитать экран: {}", "Could not read the screen: {}", "Не вдалося прочитати екран: {}", e)),
         };
 
         let Some(cal) = detector.detect_grid(&img, (cap_x, cap_y), None) else {
             return (
                 false,
-                "Сетка 5x6 не найдена. Откройте лотерею Снеговика или используйте F9.".to_string(),
+                tr(
+                    "Поле не найдено. Открой снеговика в игре и попробуй ещё раз",
+                    "The grid was not found. Open the snowman in the game and try again",
+                    "Поле не знайдено. Відкрий сніговика в грі й спробуй ще раз",
+                )
+                .to_string(),
             );
         };
 
@@ -674,10 +782,7 @@ impl CaptureWorker {
         self.apply_calibration_internal(cal, rel);
         (
             true,
-            format!(
-                "Сетка 5x6 найдена автоматически ({}x{} @ {},{})",
-                cal.w, cal.h, cal.x, cal.y
-            ),
+            tr("Поле найдено", "The grid is found", "Поле знайдено").to_string(),
         )
     }
 
@@ -945,7 +1050,18 @@ fn capture_loop(
                 _ => capture.primary_monitor_geometry(),
             };
             if let Ok(img) = capture.grab_region(rx, ry, rw, rh) {
-                if let Some(found) = detector.detect_grid(&img, (rx, ry), None) {
+                // Never save a calibration taken from something that only looks like the board.
+                let found = detector.detect_grid(&img, (rx, ry), None).filter(|found| {
+                    let local = GridCalibration {
+                        x: found.x - rx,
+                        y: found.y - ry,
+                        ..*found
+                    };
+                    let (infos, _) =
+                        classifier.classify_board(&img, &compute_cell_rects(&local, 0, 0));
+                    LotteryEvidence::measure(&img, &local, &infos).is_lottery()
+                });
+                if let Some(found) = found {
                     let rel = game_win
                         .as_ref()
                         .filter(|gw| gw.has_valid_client_area())
@@ -1008,8 +1124,8 @@ fn capture_loop(
                 gap_x_ratio: cal.gap_x_ratio,
                 gap_y_ratio: cal.gap_y_ratio,
             };
-            let frame_mode = GridDetector::detect_game_mode(&img, &local_cal);
-            let update = tracker.process_frame_with_mode(&infos, valid_count, frame_mode);
+            let evidence = LotteryEvidence::measure(&img, &local_cal, &infos);
+            let update = tracker.process_live_frame(&infos, valid_count, &evidence);
 
             let effective_mode = match cfg.game_mode.as_str() {
                 "snowman" => "snowman".to_string(),
@@ -1019,6 +1135,22 @@ fn capture_loop(
                     .clone()
                     .unwrap_or_else(|| "snowman".to_string()),
             };
+
+            {
+                let mut guard = shared.lock().unwrap();
+                let g = &mut *guard;
+                g.marked_by_hand = false;
+                if g.board.is_complete() && !update.board.is_complete() {
+                    // The next card: nothing on it belongs to the previous one.
+                    g.move_trace.clear();
+                    g.board = BoardState::new();
+                }
+                let known = g.move_trace.len();
+                trace_moves(&mut g.move_trace, &g.board, &update.board, &g.solver_result);
+                if let Some(clicks) = update.completed_card_clicks {
+                    trim_to_clicks(&mut g.move_trace, known, clicks);
+                }
+            }
 
             // Persist completed card to StatsStore & BoardAnalyticsStore
             if let Some(clicks_used) = update.completed_card_clicks {
@@ -1084,7 +1216,14 @@ fn capture_loop(
                     "active".to_string()
                 };
                 g.ui_state.conflict_message = if update.conflict_warning {
-                    Some(update.status_message.clone())
+                    Some(
+                        tr(
+                            "Поле прочитано с ошибкой, проверяю ещё раз",
+                            "The board was misread, checking again",
+                            "Поле прочитано з помилкою, перевіряю ще раз",
+                        )
+                        .to_string(),
+                    )
                 } else {
                     None
                 };
@@ -1118,5 +1257,58 @@ fn capture_loop(
         if spent < target_period {
             thread::sleep(target_period - spent);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cells(marks: &[(usize, &str)]) -> BoardState {
+        let mut ui = vec!["unknown".to_string(); NUM_CELLS];
+        for (i, state) in marks {
+            ui[*i] = state.to_string();
+        }
+        ui_cells_to_board(&ui)
+    }
+
+    #[test]
+    fn test_moves_are_kept_in_the_order_they_were_opened() {
+        let solver = SnowmanSolver::new(None, false);
+        let boards = [
+            cells(&[]),
+            cells(&[(14, "blue")]),
+            cells(&[(14, "blue"), (3, "yellow")]),
+            cells(&[(14, "green"), (3, "yellow"), (4, "blue")]),
+            // The player took one mark back.
+            cells(&[(14, "green"), (4, "blue")]),
+        ];
+        let mut trace = Vec::new();
+        for pair in boards.windows(2) {
+            let advice = solver.solve(&pair[0], true);
+            trace_moves(&mut trace, &pair[0], &pair[1], &advice);
+            assert_eq!(trace.len(), pair[1].opened_count());
+        }
+        let seen: Vec<_> = trace.iter().map(|m| (m.step, m.cell, m.border.as_str())).collect();
+        assert_eq!(seen, [(1, 14, "yellow"), (2, 4, "gray")]);
+    }
+
+    #[test]
+    fn test_revealed_cells_are_not_counted_as_moves() {
+        let solver = SnowmanSolver::new(None, false);
+        let before = cells(&[(0, "yellow"), (7, "yellow"), (20, "yellow"), (2, "blue")]);
+        let mut all: Vec<(usize, &str)> = (0..NUM_CELLS).map(|i| (i, "blue")).collect();
+        for i in [0, 7, 20, 29] {
+            all[i].1 = "yellow";
+        }
+        let after = cells(&all);
+        let mut trace = Vec::new();
+        let advice = solver.solve(&before, true);
+        trace_moves(&mut trace, &BoardState::new(), &before, &advice);
+        let known = trace.len();
+        trace_moves(&mut trace, &before, &after, &advice);
+        trim_to_clicks(&mut trace, known, 5);
+        assert_eq!(trace.len(), 5);
+        assert_eq!((trace[4].step, trace[4].cell), (5, 29));
     }
 }

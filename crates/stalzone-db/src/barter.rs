@@ -8,14 +8,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BarterTargetSummary {
     pub item_id: String,
-    pub name_ru: String,
-    pub name_en: String,
+    pub name: String,
+    pub name_alt: String,
     pub category: String,
     pub rank: String,
-    pub rank_ru: String,
     pub icon_path: String,
     pub settlement_id: String,
-    pub settlement_title_ru: String,
+    pub settlement_title: String,
     pub settlement_required_level: u32,
     pub offer_count: usize,
 }
@@ -40,13 +39,13 @@ fn default_qty() -> u32 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BarterTreeNode {
     pub item_id: String,
-    pub name_ru: String,
+    pub name: String,
     pub icon_path: String,
     pub rank: String,
     pub amount: u32,
     pub owned: bool,
     pub is_leaf: bool,
-    pub settlement_title_ru: Option<String>,
+    pub settlement_title: Option<String>,
     pub settlement_required_level: u32,
     pub currency: Option<String>,
     pub cost: u64,
@@ -56,7 +55,7 @@ pub struct BarterTreeNode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShoppingListEntry {
     pub item_id: String,
-    pub name_ru: String,
+    pub name: String,
     pub icon_path: String,
     pub rank: String,
     pub amount: u32,
@@ -65,7 +64,7 @@ pub struct ShoppingListEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettlementRequirement {
     pub settlement_id: String,
-    pub title_ru: String,
+    pub title: String,
     pub required_level: u32,
 }
 
@@ -80,9 +79,9 @@ pub struct BarterOfferView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BarterTreeResult {
     pub target_item_id: String,
-    pub target_name_ru: String,
+    pub target_name: String,
     pub settlement_id: String,
-    pub settlement_title_ru: String,
+    pub settlement_title: String,
     pub selected_offer_index: usize,
     pub available_offers: Vec<BarterOfferView>,
     pub tree: BarterTreeNode,
@@ -96,8 +95,8 @@ pub struct BarterTreeResult {
 pub struct HideoutRecipeView {
     pub index: usize,
     pub bench: String,
-    pub category_ru: String,
-    pub subcategory_ru: String,
+    pub category: String,
+    pub subcategory: String,
     pub energy: f32,
     pub required_perks: BTreeMap<String, u32>,
     pub required_features: Vec<String>,
@@ -129,18 +128,18 @@ pub fn list_barter_targets(
         }
         for recipe in &settlement.recipes {
             let item = store.get_item(&recipe.item_id);
-            let name_ru = item
-                .map(|i| i.name_ru.clone())
+            let name = item
+                .map(|i| i.name.clone())
                 .unwrap_or_else(|| recipe.item_id.clone());
-            let name_en = item
-                .map(|i| i.name_en.clone())
+            let name_alt = item
+                .map(|i| i.name_alt.clone())
                 .unwrap_or_else(|| recipe.item_id.clone());
 
             if !q_norm.is_empty() {
-                let n_ru = normalize_text(&name_ru);
-                let n_en = normalize_text(&name_en);
-                if !n_ru.contains(&q_norm)
-                    && !n_en.contains(&q_norm)
+                let n = normalize_text(&name);
+                let n_alt = normalize_text(&name_alt);
+                if !n.contains(&q_norm)
+                    && !n_alt.contains(&q_norm)
                     && !recipe.item_id.eq_ignore_ascii_case(&q_norm)
                 {
                     continue;
@@ -149,16 +148,15 @@ pub fn list_barter_targets(
 
             out.push(BarterTargetSummary {
                 item_id: recipe.item_id.clone(),
-                name_ru,
-                name_en,
+                name,
+                name_alt,
                 category: item.map(|i| i.category.clone()).unwrap_or_default(),
                 rank: item
                     .map(|i| i.rank.clone())
                     .unwrap_or_else(|| "DEFAULT".into()),
-                rank_ru: item.map(|i| i.rank_ru.clone()).unwrap_or_default(),
                 icon_path: item.map(|i| i.icon_path.clone()).unwrap_or_default(),
                 settlement_id: settlement.id.clone(),
-                settlement_title_ru: settlement.title_ru.clone(),
+                settlement_title: settlement.title.clone(),
                 settlement_required_level: recipe.settlement_required_level,
                 offer_count: recipe.offers.len(),
             });
@@ -239,27 +237,27 @@ pub fn calc_barter_tree(store: &DatabaseStore, input: &BarterTreeInput) -> Resul
         .into_iter()
         .map(|(item_id, amount)| make_entry(store, &item_id, amount))
         .collect();
-    shopping_list.sort_by(|a, b| b.amount.cmp(&a.amount).then_with(|| a.name_ru.cmp(&b.name_ru)));
+    shopping_list.sort_by(|a, b| b.amount.cmp(&a.amount).then_with(|| a.name.cmp(&b.name)));
 
     let settlements_required = settlements_req
         .into_iter()
-        .map(|(settlement_id, (title_ru, required_level))| SettlementRequirement {
+        .map(|(settlement_id, (title, required_level))| SettlementRequirement {
             settlement_id,
-            title_ru,
+            title,
             required_level,
         })
         .collect();
 
-    let target_name_ru = store
+    let target_name = store
         .get_item(&input.target_item_id)
-        .map(|i| i.name_ru.clone())
+        .map(|i| i.name.clone())
         .unwrap_or_else(|| input.target_item_id.clone());
 
     Ok(BarterTreeResult {
         target_item_id: input.target_item_id.clone(),
-        target_name_ru,
+        target_name,
         settlement_id: root_settlement.id.clone(),
-        settlement_title_ru: root_settlement.title_ru.clone(),
+        settlement_title: root_settlement.title.clone(),
         selected_offer_index,
         available_offers,
         tree,
@@ -286,8 +284,8 @@ fn resolve_node(
     leaf_totals: &mut HashMap<String, u32>,
 ) -> BarterTreeNode {
     let item = store.get_item(item_id);
-    let name_ru = item
-        .map(|i| i.name_ru.clone())
+    let name = item
+        .map(|i| i.name.clone())
         .unwrap_or_else(|| item_id.to_string());
     let icon_path = item.map(|i| i.icon_path.clone()).unwrap_or_default();
     let rank = item
@@ -298,13 +296,13 @@ fn resolve_node(
     if depth > 0 && owned_set.contains(item_id) {
         return BarterTreeNode {
             item_id: item_id.to_string(),
-            name_ru,
+            name,
             icon_path,
             rank,
             amount,
             owned: true,
             is_leaf: true,
-            settlement_title_ru: None,
+            settlement_title: None,
             settlement_required_level: 0,
             currency: None,
             cost: 0,
@@ -328,13 +326,13 @@ fn resolve_node(
         *leaf_totals.entry(item_id.to_string()).or_insert(0) += amount;
         return BarterTreeNode {
             item_id: item_id.to_string(),
-            name_ru,
+            name,
             icon_path,
             rank,
             amount,
             owned: false,
             is_leaf: true,
-            settlement_title_ru: None,
+            settlement_title: None,
             settlement_required_level: 0,
             currency: None,
             cost: 0,
@@ -353,7 +351,7 @@ fn resolve_node(
     settlements_req
         .entry(settlement.id.clone())
         .and_modify(|(_, lvl)| *lvl = (*lvl).max(recipe.settlement_required_level))
-        .or_insert_with(|| (settlement.title_ru.clone(), recipe.settlement_required_level));
+        .or_insert_with(|| (settlement.title.clone(), recipe.settlement_required_level));
 
     visited.insert(item_id.to_string());
     let mut children = Vec::with_capacity(offer.required_items.len());
@@ -379,13 +377,13 @@ fn resolve_node(
 
     BarterTreeNode {
         item_id: item_id.to_string(),
-        name_ru,
+        name,
         icon_path,
         rank,
         amount,
         owned: false,
         is_leaf: false,
-        settlement_title_ru: Some(settlement.title_ru.clone()),
+        settlement_title: Some(settlement.title.clone()),
         settlement_required_level: recipe.settlement_required_level,
         currency: Some(offer.currency.clone()),
         cost: scaled_cost,
@@ -411,8 +409,8 @@ fn make_entry(store: &DatabaseStore, item_id: &str, amount: u32) -> ShoppingList
     let item = store.get_item(item_id);
     ShoppingListEntry {
         item_id: item_id.to_string(),
-        name_ru: item
-            .map(|i| i.name_ru.clone())
+        name: item
+            .map(|i| i.name.clone())
             .unwrap_or_else(|| item_id.to_string()),
         icon_path: item.map(|i| i.icon_path.clone()).unwrap_or_default(),
         rank: item
@@ -455,9 +453,9 @@ pub fn list_hideout_recipes(
         if !q_norm.is_empty() {
             let matches_res = results
                 .iter()
-                .any(|e| normalize_text(&e.name_ru).contains(&q_norm));
-            let matches_cat = normalize_text(&r.category_ru).contains(&q_norm)
-                || normalize_text(&r.subcategory_ru).contains(&q_norm);
+                .any(|e| normalize_text(&e.name).contains(&q_norm));
+            let matches_cat = normalize_text(&r.category).contains(&q_norm)
+                || normalize_text(&r.subcategory).contains(&q_norm);
             if !matches_res && !matches_cat {
                 continue;
             }
@@ -466,8 +464,8 @@ pub fn list_hideout_recipes(
         out.push(HideoutRecipeView {
             index,
             bench: r.bench.clone(),
-            category_ru: r.category_ru.clone(),
-            subcategory_ru: r.subcategory_ru.clone(),
+            category: r.category.clone(),
+            subcategory: r.subcategory.clone(),
             energy: r.energy,
             required_perks: r.required_perks.clone(),
             required_features: r.required_features.clone(),
@@ -512,8 +510,8 @@ pub fn calc_hideout_materials(
         recipe: HideoutRecipeView {
             index: recipe_index,
             bench: r.bench.clone(),
-            category_ru: r.category_ru.clone(),
-            subcategory_ru: r.subcategory_ru.clone(),
+            category: r.category.clone(),
+            subcategory: r.subcategory.clone(),
             energy: r.energy,
             required_perks: r.required_perks.clone(),
             required_features: r.required_features.clone(),

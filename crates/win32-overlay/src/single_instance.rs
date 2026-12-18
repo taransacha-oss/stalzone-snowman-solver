@@ -1,4 +1,4 @@
-//! Named Win32 Mutex guard preventing duplicate instances of Stalzone Master.
+//! Named Win32 Mutex guard preventing duplicate instances of the app.
 
 use std::ptr::null;
 
@@ -9,8 +9,8 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 
 use crate::win32_helpers::to_wide;
 
-/// Default named mutex for Stalzone Master v2.0.0.
-pub const DEFAULT_MUTEX_NAME: &str = "Global\\StalzoneMaster_SingleInstance";
+/// Default named mutex for the app.
+pub const DEFAULT_MUTEX_NAME: &str = "Global\\Skhron_SingleInstance";
 
 /// RAII Win32 named mutex guard. Closes the handle cleanly on drop.
 pub struct SingleInstanceGuard {
@@ -23,7 +23,7 @@ unsafe impl Send for SingleInstanceGuard {}
 unsafe impl Sync for SingleInstanceGuard {}
 
 impl SingleInstanceGuard {
-    /// Attempt to acquire the default Stalzone Master single-instance mutex.
+    /// Attempt to acquire the default the app single-instance mutex.
     pub fn acquire_default() -> Self {
         Self::acquire(DEFAULT_MUTEX_NAME)
     }

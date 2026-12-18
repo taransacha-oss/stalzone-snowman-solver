@@ -1,8 +1,12 @@
 pub mod barter;
 pub mod builds;
+pub mod catalog;
 pub mod compiler;
 pub mod exbo_api;
+pub mod item_stats;
+pub mod localize;
 pub mod modules;
+pub mod obtain;
 pub mod schema;
 pub mod search;
 pub mod store;
@@ -41,26 +45,30 @@ pub use barter::{
     HideoutMaterialsResult, HideoutRecipeView, SettlementRequirement, ShoppingListEntry,
 };
 pub use builds::{
-    calc_build, compare_builds, interpolate_artefact_stat, ArtefactSlotBreakdown,
-    ArtefactSlotInput, BuildCalcResult, BuildCompareResult, BuildInput, BuildTotals,
-    ContaminationChannel, ResolvedStat, StatDelta,
+    calc_build, interpolate_artefact_stat, ArtefactSlotBreakdown,
+    ArtefactSlotInput, BuildCalcResult, BuildInput, BuildTotals,
+    ContaminationChannel, ResolvedStat, MAX_QUALITY_PCT, MIN_QUALITY_PCT,
 };
+pub use catalog::{catalog, group_label, rank_label, section_label, CatalogEntry, CATALOG_PREFIX};
 pub use compiler::{compile_from_tar_gz, read_snapshot, read_snapshot_bytes, write_snapshot};
 pub use exbo_api::{
     fetch_auction, fetch_character, AuctionLot, AuctionPricePoint, AuctionResponse,
     CharacterResponse, CharacterStatEntry,
 };
+pub use item_stats::{is_upgradable, stats_at, StatLine};
+pub use localize::{has_uk_label, localize, reformat, uk_label, TextPrefs};
 pub use modules::{
     calc_modules, get_compatible_attachments, CompatibleAttachment, ModuleStatComparison,
     ModulesCalcResult,
 };
+pub use obtain::{bench_label, is_tradable, item_sources, BarterSource, CraftSource, ItemSources};
 pub use schema::*;
 pub use search::{normalize_text, SearchHit, SearchIndex};
 pub use store::{
-    category_label_ru, delete_build, delete_tier_list, list_saved_builds, list_tier_lists,
+    delete_build, delete_tier_list, list_saved_builds, list_tier_lists,
     save_build, save_tier_list, DatabaseStore, SavedBuild, TierList, TierRow,
 };
-pub use sync::{cache_icon, fetch_latest_commit_sha, icon_url, sync_from_github, SyncResult};
+pub use sync::{download_databases, fetch_latest_commit_sha, icon_url, USER_AGENT};
 pub use ttk::{calc_ttk, piecewise_damage, HitZone, TtkInput, TtkPoint, TtkResult};
 pub use upgrades::{
     calc_upgrade, UpgradeInput, UpgradeKind, UpgradeLevelStep, UpgradeResult, UpgradeTier,

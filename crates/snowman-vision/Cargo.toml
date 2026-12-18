@@ -1,6 +1,6 @@
 [package]
 name = "snowman-vision"
-version = "2.0.0"
+version = "1.0.0"
 edition = "2021"
 description = "Passive Win32 screen capture, game window locator, 5x6 Snowman Lottery CV pipeline, and monotonic state tracker"
 

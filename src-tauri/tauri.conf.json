@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Stalzone Master",
-  "version": "2.0.0",
-  "identifier": "com.stalzone.master",
+  "productName": "Skhron",
+  "version": "1.0.0",
+  "identifier": "app.skhron.companion",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:5173",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "STALZONE Master v2.0.0",
+        "title": "Skhron",
         "width": 1280,
         "height": 780,
         "minWidth": 960,

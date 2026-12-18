@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for Stalzone Master main and map_overlay windows",
+  "description": "Default capability for Skhron main and map_overlay windows",
   "windows": ["main", "map_overlay"],
   "permissions": [
     "core:default",

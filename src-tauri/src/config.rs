@@ -1,25 +1,26 @@
-//! Persistent v2.0.0 application configuration (100% backward-compatible with v1.1.0 config.json).
+//! Persistent application configuration and the directory layout.
 //!
 //! - UTF-8 BOM stripping on read
 //! - Atomic write (temp file + flush + sync_all + rename)
-//! - Portable `APP_DIR/data` with `%LOCALAPPDATA%\StalzoneMaster\data` fallback
-//! - Safe one-time cleanup of leftover v1.1.0 Python `_internal/` directory next to the executable.
+//! - Portable `APP_DIR/data` with `%LOCALAPPDATA%\Skhron\data` fallback
 
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use app_i18n::Lang;
 use serde::{Deserialize, Serialize};
+use stalzone_db::{Realm, TextPrefs};
 use win32_overlay::OverlayGridRect;
 
-pub const APP_NAME: &str = "Stalzone Master";
-pub const APP_VERSION: &str = "2.0.0";
-pub const GITHUB_REPO: &str = "taransacha-oss/stalzone-master";
-pub const REPO_URL: &str = "https://github.com/taransacha-oss/stalzone-master";
-pub const RELEASES_URL: &str = "https://github.com/taransacha-oss/stalzone-master/releases";
-pub const ISSUES_URL: &str = "https://github.com/taransacha-oss/stalzone-master/issues/new";
+pub const APP_NAME: &str = "Skhron";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const GITHUB_REPO: &str = "taransacha-oss/skhron";
+pub const RELEASES_URL: &str = "https://github.com/taransacha-oss/skhron/releases";
+pub const ISSUES_URL: &str = "https://github.com/taransacha-oss/skhron/issues/new";
 pub const DEFAULT_MAP_URL: &str = "https://stalzone.wiki/maps";
+const DEFAULT_MAP_URL_EN: &str = "https://stalzone.wiki/en/maps";
 pub const DEFAULT_GAP_RATIO: f64 = 0.097;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116,6 +117,12 @@ fn default_map_auto_unload() -> u32 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    /// `ru` or `eu`: which game servers the item data belongs to.
+    pub server: String,
+    /// Interface language: `ru`, `en` or `uk`.
+    pub language: String,
+    /// Language of item names: `auto`, `ru` or `en`. The game itself has no Ukrainian names.
+    pub item_names: String,
     pub calibrations: HashMap<String, GridCalibrationConfig>,
     pub hotkeys: HashMap<String, String>,
     pub capture_fps: f64,
@@ -155,6 +162,9 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            server: "ru".to_string(),
+            language: "ru".to_string(),
+            item_names: "auto".to_string(),
             calibrations: HashMap::new(),
             hotkeys: default_hotkeys(),
             capture_fps: default_capture_fps(),
@@ -169,7 +179,8 @@ impl Default for AppConfig {
             use_adaptive_prior: false,
             adaptive_prior_alpha: default_adaptive_alpha(),
             theme: default_theme(),
-            safe_manual_mode: false,
+            // Reading the screen is the player's own decision, so a fresh install does not do it.
+            safe_manual_mode: true,
             check_updates_on_startup: default_true(),
             skipped_version: String::new(),
             onboarding_completed: false,
@@ -180,7 +191,7 @@ impl Default for AppConfig {
             map_preset: default_map_preset(),
             map_opacity: default_map_opacity(),
             map_click_through: false,
-            map_exclude_capture: default_true(),
+            map_exclude_capture: false,
             map_compact_css: default_true(),
             map_auto_unload_minutes: default_map_auto_unload(),
             map_rect: Vec::new(),
@@ -195,6 +206,13 @@ impl Default for AppConfig {
 impl AppConfig {
     /// Normalize & clamp all fields after deserializing untrusted or legacy JSON.
     pub fn sanitize(&mut self) {
+        if !matches!(self.server.as_str(), "ru" | "eu") {
+            self.server = "ru".to_string();
+        }
+        self.language = self.lang().code().to_string();
+        if !matches!(self.item_names.as_str(), "auto" | "ru" | "en") {
+            self.item_names = "auto".to_string();
+        }
         let defaults = default_hotkeys();
         for (k, v) in defaults {
             match self.hotkeys.get(&k) {
@@ -237,6 +255,42 @@ impl AppConfig {
         self.map_opacity = clamp_f64(self.map_opacity, 0.90, 0.30, 1.0);
         self.map_auto_unload_minutes = self.map_auto_unload_minutes.min(60);
         self.map_rect = validate_map_rect(&self.map_rect);
+    }
+
+    pub fn lang(&self) -> Lang {
+        Lang::from_code(&self.language)
+    }
+
+    pub fn realm(&self) -> Realm {
+        if self.server == "eu" {
+            Realm::Global
+        } else {
+            Realm::Ru
+        }
+    }
+
+    /// Address of the map site in the interface language. The site has no Ukrainian version.
+    pub fn map_page(&self) -> String {
+        let url = validate_map_url(&self.map_url);
+        if url == DEFAULT_MAP_URL && self.lang() == Lang::En {
+            return DEFAULT_MAP_URL_EN.to_string();
+        }
+        url
+    }
+
+    /// How item texts are shown. Players see the names their own game client shows.
+    pub fn text_prefs(&self) -> TextPrefs {
+        let labels = self.lang();
+        let english_names = match self.item_names.as_str() {
+            "ru" => false,
+            "en" => true,
+            _ => match labels {
+                Lang::Ru => false,
+                Lang::En => true,
+                Lang::Uk => self.realm() == Realm::Global,
+            },
+        };
+        TextPrefs { labels, english_names }
     }
 
     pub fn get_calibration(&self, screen_w: i32, screen_h: i32) -> Option<OverlayGridRect> {
@@ -300,7 +354,7 @@ fn clamp_f64(val: f64, default: f64, lo: f64, hi: f64) -> f64 {
     val.clamp(lo, hi)
 }
 
-/// Resolved directory layout for Stalzone Master.
+/// Resolved directory layout of the app.
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     pub app_dir: PathBuf,
@@ -315,11 +369,10 @@ pub struct AppPaths {
     pub saved_builds_path: PathBuf,
     pub tier_lists_path: PathBuf,
     pub opening_book_path: PathBuf,
-    pub exbo_db_path: PathBuf,
 }
 
 impl AppPaths {
-    /// Resolve portable `APP_DIR/data` (or workspace `data/` during dev) with `%LOCALAPPDATA%\StalzoneMaster\data` fallback.
+    /// Resolve portable `APP_DIR/data` (or workspace `data/` during dev) with `%LOCALAPPDATA%\Skhron\data` fallback.
     pub fn resolve() -> Self {
         let exe_dir = std::env::current_exe()
             .ok()
@@ -335,7 +388,7 @@ impl AppPaths {
             let local_base = std::env::var_os("LOCALAPPDATA")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("."));
-            let fallback = local_base.join("StalzoneMaster").join("data");
+            let fallback = local_base.join(APP_NAME).join("data");
             let _ = fs::create_dir_all(&fallback);
             fallback
         };
@@ -347,9 +400,10 @@ impl AppPaths {
         let _ = fs::create_dir_all(&logs_dir);
 
         restore_bundled_asset(&data_dir, &app_dir, "opening_book.json", BUNDLED_OPENING_BOOK);
-        restore_bundled_asset(&data_dir, &app_dir, "exbo_db.zst", BUNDLED_EXBO_DB);
+        for (realm, bytes) in BUNDLED_DATABASES {
+            restore_bundled_asset(&data_dir, &app_dir, realm.file_name(), bytes);
+        }
         let opening_book_path = find_asset_file(&data_dir, &app_dir, "opening_book.json");
-        let exbo_db_path = find_asset_file(&data_dir, &app_dir, "exbo_db.zst");
 
         Self {
             config_path: data_dir.join("config.json"),
@@ -364,8 +418,12 @@ impl AppPaths {
             web_profile_dir,
             icon_cache_dir,
             opening_book_path,
-            exbo_db_path,
         }
+    }
+
+    /// Where the item database of one server is stored.
+    pub fn database_path(&self, realm: Realm) -> PathBuf {
+        find_asset_file(&self.data_dir, &self.app_dir, realm.file_name())
     }
 }
 
@@ -378,9 +436,7 @@ fn detect_app_root(exe_dir: &Path) -> PathBuf {
     let mut cur = Some(exe_dir);
     for _ in 0..5 {
         if let Some(dir) = cur {
-            if dir.join("data").join("opening_book.json").is_file()
-                || dir.join("data").join("exbo_db.zst").is_file()
-            {
+            if dir.join("data").join("opening_book.json").is_file() {
                 return dir.to_path_buf();
             }
             cur = dir.parent();
@@ -402,9 +458,10 @@ fn find_asset_file(data_dir: &Path, app_dir: &Path, filename: &str) -> PathBuf {
 }
 
 /// Runtime snapshots compiled into the binary, so the app works even when `data/` lacks them.
-/// The v1.1.0 portable updater never copies the archive's `data/` folder (it only preserves the
-/// user's own), so without this a v1.1.0 -> v2.0.0 upgrade would start with no EXBO database.
-const BUNDLED_EXBO_DB: &[u8] = include_bytes!("../../data/exbo_db.zst");
+const BUNDLED_DATABASES: [(Realm, &[u8]); 2] = [
+    (Realm::Ru, include_bytes!("../../data/exbo_db_ru.zst")),
+    (Realm::Global, include_bytes!("../../data/exbo_db_global.zst")),
+];
 const BUNDLED_OPENING_BOOK: &[u8] = include_bytes!("../../data/opening_book.json");
 
 /// Write a bundled snapshot into `data_dir` when no copy exists in either data location.
@@ -430,25 +487,6 @@ fn is_dir_writable(dir: &Path) -> bool {
         }
         Err(_) => false,
     }
-}
-
-/// Safely remove leftover v1.1.0 PyInstaller `_internal/` folder next to `StalzoneMaster.exe`
-/// (frees ~230 MB automatically after v1.1.0 -> v2.0.0 portable upgrade).
-pub fn cleanup_legacy_python_internal_dir() -> bool {
-    let Ok(exe_path) = std::env::current_exe() else {
-        return false;
-    };
-    let Some(exe_dir) = exe_path.parent() else {
-        return false;
-    };
-    let legacy_dir = exe_dir.join("_internal");
-    if legacy_dir.is_dir() {
-        // Only remove if it does not look like a source tree (safety check)
-        if !legacy_dir.join("Cargo.toml").exists() {
-            return fs::remove_dir_all(&legacy_dir).is_ok();
-        }
-    }
-    false
 }
 
 /// Strip UTF-8 BOM (`\u{FEFF}`) if present.
@@ -501,6 +539,13 @@ pub fn load_config(path: &Path) -> AppConfig {
             let clean = strip_utf8_bom(&raw);
             match serde_json::from_str::<AppConfig>(clean) {
                 Ok(mut cfg) => {
+                    // A config from before the first-start questions: ask about the server, the
+                    // language and screen reading instead of assuming the old answers.
+                    if !clean.contains("\"server\"") {
+                        cfg.onboarding_completed = false;
+                        cfg.safe_manual_mode = true;
+                        cfg.map_exclude_capture = false;
+                    }
                     cfg.sanitize();
                     cfg
                 }
@@ -531,20 +576,48 @@ mod bundled_asset_tests {
     use super::*;
 
     fn temp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("stalzone_bundled_{}_{}", tag, std::process::id()));
+        let dir = std::env::temp_dir().join(format!("skhron_config_{}_{}", tag, std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("data")).unwrap();
         dir
     }
 
     #[test]
-    fn restores_missing_snapshot_after_legacy_upgrade() {
-        // v1.1.0 updater layout: data/ holds only the user's files, no exbo_db.zst.
+    fn restores_both_databases_when_data_is_empty() {
         let root = temp_root("restore");
         let data = root.join("data");
-        assert!(restore_bundled_asset(&data, &root, "exbo_db.zst", BUNDLED_EXBO_DB));
-        assert_eq!(fs::read(data.join("exbo_db.zst")).unwrap(), BUNDLED_EXBO_DB);
-        assert!(stalzone_db::DatabaseStore::load_from_file(&data.join("exbo_db.zst")).is_ok());
+        for (realm, bytes) in BUNDLED_DATABASES {
+            assert!(restore_bundled_asset(&data, &root, realm.file_name(), bytes));
+            let store = stalzone_db::DatabaseStore::load_from_file(&data.join(realm.file_name()));
+            assert_eq!(store.unwrap().meta().realm, realm);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn names_follow_the_server_for_ukrainian() {
+        let mut cfg = AppConfig { language: "uk".into(), ..Default::default() };
+        assert!(!cfg.text_prefs().english_names);
+        cfg.server = "eu".into();
+        assert!(cfg.text_prefs().english_names);
+        cfg.item_names = "ru".into();
+        assert!(!cfg.text_prefs().english_names);
+        cfg.language = "klingon".into();
+        cfg.sanitize();
+        assert_eq!(cfg.language, "ru");
+    }
+
+    #[test]
+    fn old_config_goes_through_first_start_again() {
+        let root = temp_root("old_config");
+        let path = root.join("config.json");
+        fs::write(&path, br#"{"onboarding_completed":true,"safe_manual_mode":false,"theme":"dark"}"#).unwrap();
+        let cfg = load_config(&path);
+        assert!(!cfg.onboarding_completed && cfg.safe_manual_mode);
+        assert_eq!(cfg.theme, "dark");
+        fs::write(&path, br#"{"server":"eu","onboarding_completed":true,"safe_manual_mode":false}"#).unwrap();
+        let cfg = load_config(&path);
+        assert!(cfg.onboarding_completed && !cfg.safe_manual_mode);
         let _ = fs::remove_dir_all(&root);
     }
 

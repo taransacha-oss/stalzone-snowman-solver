@@ -1,16 +1,16 @@
 [package]
-name = "stalzone-master"
-version = "2.0.0"
+name = "skhron"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
-description = "STALZONE Master — Ultra-fast Rust/Tauri v2 Tactical PDA companion for STALZONE"
+description = "Skhron, an unofficial companion app for STALZONE"
 
 [lib]
-name = "stalzone_master_lib"
+name = "skhron_lib"
 crate-type = ["rlib"]
 
 [[bin]]
-name = "StalzoneMaster"
+name = "Skhron"
 path = "src/main.rs"
 
 [features]
@@ -23,6 +23,7 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+app-i18n = { path = "../crates/app-i18n" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 reqwest = { version = "0.12", features = ["blocking", "json"] }
 serde = { version = "1", features = ["derive"] }

@@ -4,15 +4,16 @@ import type {
   AttachmentItem,
   BarterTarget,
   BarterTreeResult,
-  BenchmarkResult,
   BuildCalcResult,
   BuildInput,
+  CategoryEntry,
   CellState,
   DbMeta,
   DiagnosticsResult,
   EconomyResult,
   HideoutRecipe,
   ItemDetail,
+  ItemRef,
   ItemSummary,
   MapState,
   MemoryStats,
@@ -31,6 +32,9 @@ import type {
 } from '../types/ipc';
 
 export const DEFAULT_CONFIG: AppConfig = {
+  server: 'ru',
+  language: 'ru',
+  item_names: 'auto',
   hotkeys: {
     reset_card: 'F6',
     toggle_minimal: 'F7',
@@ -63,7 +67,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   map_preset: 'pda_center',
   map_opacity: 0.9,
   map_click_through: false,
-  map_exclude_capture: true,
+  map_exclude_capture: false,
   map_compact_css: true,
   map_auto_unload_minutes: 5,
   ultra_light_tray: true,
@@ -73,9 +77,9 @@ export const DEFAULT_CONFIG: AppConfig = {
 };
 
 export const MOCK_APP_INFO: AppInfo = {
-  name: 'Stalzone Master',
-  version: '2.0.0',
-  repo: 'taransacha-oss/stalzone-master',
+  name: 'Skhron',
+  version: '1.0.0',
+  repo: 'taransacha-oss/skhron',
   is_tauri: false,
   data_dir: 'APP_DIR/data',
   db_items_count: 2415,
@@ -89,16 +93,28 @@ export const MOCK_DB_META: DbMeta = {
   synced_at: '2026-12-17 14:10 UTC',
   load_time_ms: 9.4,
   snapshot_size_kb: 2480,
+  realm: 'ru',
 };
 
-export const MOCK_ITEMS: ItemDetail[] = [
+/** Official EXBO icon, loaded straight from GitHub in the browser preview. */
+const icon = (path: string) =>
+  `https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru/icons/${path}`;
+
+/** The calculators below need plain numbers, which the real backend keeps to itself. */
+interface MockItem extends ItemSummary {
+  description: string;
+  stats: Array<{ key: string; label: string; value: string; numeric?: number; group?: string }>;
+  raw_stats: Record<string, number>;
+}
+
+export const MOCK_ITEMS: MockItem[] = [
   {
-    id: 'w_ak15',
+    id: '6wr5j',
     name: 'АК-15',
     category: 'weapon/assault_rifle',
     category_label: 'Штурмовые винтовки',
     rank: 'MASTER',
-    icon_url: '',
+    icon_url: icon('weapon/assault_rifle/6wr5j.png'),
     weight: 3.65,
     primary_metric: '52.4 урон · 700 RPM',
     description: 'Штурмовая винтовка под патрон 7.62x39 мм с высоким пробивным потенциалом на средних дистанциях.',
@@ -131,12 +147,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     },
   },
   {
-    id: 'w_a545',
+    id: 'wjo4p',
     name: 'А-545',
     category: 'weapon/assault_rifle',
     category_label: 'Штурмовые винтовки',
     rank: 'MASTER',
-    icon_url: '',
+    icon_url: icon('weapon/assault_rifle/wjo4p.png'),
     weight: 3.4,
     primary_metric: '37.2 урон · 900 RPM',
     description: 'Сбалансированный автомат с высокой скорострельностью и мягкой отдачей для ближнего боя.',
@@ -169,12 +185,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     },
   },
   {
-    id: 'w_fn2000t',
+    id: 'knl30',
     name: 'FN F2000 Tactical',
     category: 'weapon/assault_rifle',
     category_label: 'Штурмовые винтовки',
     rank: 'MASTER',
-    icon_url: '',
+    icon_url: icon('weapon/assault_rifle/knl30.png'),
     weight: 3.8,
     primary_metric: '39.6 урон · 850 RPM',
     description: 'Бельгийский булл-пап с минимальной отдачей и стабильной баллистикой на средних дистанциях.',
@@ -207,12 +223,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     },
   },
   {
-    id: 'w_vss_m',
+    id: 'zz2ky',
     name: 'ВСС-М «Винторез»',
     category: 'weapon/sniper_rifle',
     category_label: 'Снайперские винтовки',
     rank: 'MASTER',
-    icon_url: '',
+    icon_url: icon('weapon/sniper_rifle/zz2ky.png'),
     weight: 3.1,
     primary_metric: '63.0 урон · 600 RPM',
     description: 'Модернизированная бесшумная снайперская винтовка с повышенной бронебойностью 9x39 мм.',
@@ -245,12 +261,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     },
   },
   {
-    id: 'a_centurion',
-    name: 'Экзоброня «Центурион»',
+    id: '4ql1r',
+    name: 'Бронекостюм «Центурион»',
     category: 'armor/combat',
     category_label: 'Боевая броня',
     rank: 'MASTER',
-    icon_url: '',
+    icon_url: icon('armor/combat/4ql1r.png'),
     weight: 21.5,
     primary_metric: '326 пулестойкость',
     description: 'Тяжелый боевой экзоскелет с максимальной пулестойкостью для штурмовых операций.',
@@ -274,12 +290,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     },
   },
   {
-    id: 'a_scythian5',
-    name: 'Комбинезон «Скиф-5»',
+    id: 'm06k2',
+    name: 'Бронекостюм «Скиф-5»',
     category: 'armor/combined',
     category_label: 'Комбинированная броня',
     rank: 'MASTER',
-    icon_url: '',
+    icon_url: icon('armor/combined/m06k2.png'),
     weight: 14.2,
     primary_metric: '258 пулестойкость',
     description: 'Универсальный комбинированный бронекостюм с отличной подвижностью и защитой от заражений.',
@@ -303,12 +319,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     },
   },
   {
-    id: 'a_saturn',
-    name: 'Научный костюм «Сатурн»',
+    id: '2ovr0',
+    name: 'Комбинезон «Сатурн»',
     category: 'armor/scientist',
     category_label: 'Научная броня',
     rank: 'MASTER',
-    icon_url: '',
+    icon_url: icon('armor/scientist/2ovr0.png'),
     weight: 11.4,
     primary_metric: '400 защита заражений',
     description: 'Замкнутая система дыхания для работы в зонах 4-го уровня радиации, био и пси-заражения.',
@@ -331,12 +347,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     },
   },
   {
-    id: 'c_berloga6',
-    name: 'Контейнер «Берлога-6у»',
+    id: 'g35n',
+    name: 'Контейнер «Берлога-6»',
     category: 'containers',
     category_label: 'Контейнеры',
     rank: 'MASTER',
-    icon_url: '',
+    icon_url: icon('containers/g35n.png'),
     weight: 4.5,
     primary_metric: '6 слотов · 60% внутр. защита',
     description: 'Вместительный тактический контейнер на 6 артефактов с высокой экранировкой заражений.',
@@ -349,12 +365,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     raw_stats: { slots: 6, inner_protection: 60, effectiveness: 100, speed: -2 },
   },
   {
-    id: 'c_uley',
+    id: 'p92d',
     name: 'Контейнер «Улей»',
     category: 'containers',
     category_label: 'Контейнеры',
     rank: 'MASTER',
-    icon_url: '',
+    icon_url: icon('containers/p92d.png'),
     weight: 3.1,
     primary_metric: '5 слотов · 80% внутр. защита',
     description: 'Компактный контейнер для тяжелых боевых сборок без штрафа к скорости.',
@@ -367,12 +383,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     raw_stats: { slots: 5, inner_protection: 80, effectiveness: 100, speed: 0 },
   },
   {
-    id: 'art_prism',
+    id: 'y5w3',
     name: 'Призма',
     category: 'artefact/electrophysical',
     category_label: 'Артефакты',
-    rank: 'LEGEND',
-    icon_url: '',
+    rank: 'DEFAULT',
+    icon_url: icon('artefact/electrophysical/y5w3.png'),
     weight: 0.7,
     primary_metric: '+34.5 пулестойкость',
     description: 'Кристаллическое образование электрофизической природы, значительно усиливающее баллистическую защиту.',
@@ -384,12 +400,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     raw_stats: { bullet_res: 34.5, vitality: 0, speed: 0, radiation: 1.65, bio: 0.85, psy: 0, thermal: 0, frost: 0 },
   },
   {
-    id: 'art_shard',
+    id: '5rwq',
     name: 'Осколок',
     category: 'artefact/biochemical',
     category_label: 'Артефакты',
-    rank: 'LEGEND',
-    icon_url: '',
+    rank: 'DEFAULT',
+    icon_url: icon('artefact/electrophysical/5rwq.png'),
     weight: 0.65,
     primary_metric: '+6.2% живучесть · +14% отхил',
     description: 'Биохимический артефакт, стимулирующий регенерацию и общую живучесть носителя.',
@@ -401,12 +417,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     raw_stats: { bullet_res: 0, vitality: 6.2, healing: 14, speed: 0, radiation: 0, bio: 1.4, psy: 0, thermal: 0, frost: 0 },
   },
   {
-    id: 'art_bracelet',
+    id: 'kqgy',
     name: 'Браслет',
     category: 'artefact/electrophysical',
     category_label: 'Артефакты',
-    rank: 'MASTER',
-    icon_url: '',
+    rank: 'DEFAULT',
+    icon_url: icon('artefact/gravity/kqgy.png'),
     weight: 0.45,
     primary_metric: '+5.8% скорость · +16% выносливость',
     description: 'Электрофизический артефакт для мобильных сборок и быстрого перемещения по Северу.',
@@ -418,12 +434,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     raw_stats: { bullet_res: 0, vitality: 0, speed: 5.8, stamina: 16.5, radiation: 0, bio: 0, psy: 1.2, thermal: 0, frost: 0 },
   },
   {
-    id: 'art_atom',
+    id: 'wg53',
     name: 'Атом',
     category: 'artefact/gravity',
     category_label: 'Артефакты',
-    rank: 'LEGEND',
-    icon_url: '',
+    rank: 'DEFAULT',
+    icon_url: icon('artefact/electrophysical/wg53.png'),
     weight: 0.8,
     primary_metric: '-2.65 рад/био/пси · +4.2% вын.',
     description: 'Контр-артефакт высшего класса, нейтрализующий широкий спектр заражений внутри контейнера.',
@@ -436,12 +452,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     raw_stats: { bullet_res: 0, vitality: 2.4, speed: 1.2, stamina: 4.2, radiation: -2.65, bio: -2.2, psy: -1.9, thermal: -1.4, frost: 0 },
   },
   {
-    id: 'art_sun',
+    id: 'qoq6',
     name: 'Солнце',
     category: 'artefact/thermal',
     category_label: 'Артефакты',
-    rank: 'MASTER',
-    icon_url: '',
+    rank: 'DEFAULT',
+    icon_url: icon('artefact/thermal/qoq6.png'),
     weight: 0.55,
     primary_metric: '+4.8% живучесть · +12 пулестойкость',
     description: 'Термический артефакт для гибридных ПВП-сборок на живучесть и пулестойкость.',
@@ -453,12 +469,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     raw_stats: { bullet_res: 12, vitality: 4.8, speed: 0, radiation: 0.4, bio: 0, psy: 0, thermal: 1.55, frost: 0 },
   },
   {
-    id: 'b_762_bp',
-    name: '7.62 мм БП',
+    id: 'g5np',
+    name: 'Патрон 7.62 мм бронебойный',
     category: 'bullet',
     category_label: 'Патроны',
-    rank: 'MASTER',
-    icon_url: '',
+    rank: 'DEFAULT',
+    icon_url: icon('bullet/g5np.png'),
     weight: 0.014,
     primary_metric: 'Бронебойность +25%',
     description: 'Бронебойный патрон калибра 7.62x39 мм для пробития тяжелой боевой брони.',
@@ -469,12 +485,12 @@ export const MOCK_ITEMS: ItemDetail[] = [
     raw_stats: { piercing: 25, damage_mult: 1.0 },
   },
   {
-    id: 'b_545_sbp',
-    name: '5.45 мм СБП',
+    id: 'vdjd',
+    name: 'Патрон 5.45 мм СБП',
     category: 'bullet',
     category_label: 'Патроны',
-    rank: 'MASTER',
-    icon_url: '',
+    rank: 'DEFAULT',
+    icon_url: icon('bullet/vdjd.png'),
     weight: 0.011,
     primary_metric: 'Бронебойность +28%',
     description: 'Снайперско-бронебойный патрон 5.45 мм с повышенным пробитием пластин.',
@@ -486,31 +502,41 @@ export const MOCK_ITEMS: ItemDetail[] = [
   },
 ];
 
-export const MOCK_ATTACHMENTS: AttachmentItem[] = [
-  { id: 'att_muzzle_lantac', name: 'ДТК Lantac Dragon 7.62', slot: 'Дуло', rank: 'MASTER', icon_url: '', modifiers: { recoil: -14, h_recoil: -18, spread: -5, weight: 0.14 } },
-  { id: 'att_muzzle_pbs', name: 'Глушитель ПБС-1 Тактический', slot: 'Дуло', rank: 'VETERAN', icon_url: '', modifiers: { recoil: -8, h_recoil: -10, aim_switch: 6, weight: 0.38 } },
-  { id: 'att_grip_rk2', name: 'Рукоятка Зенит РК-2', slot: 'Цевьё / Рукоять', rank: 'MASTER', icon_url: '', modifiers: { recoil: -12, h_recoil: -15, aim_switch: 5, weight: 0.16 } },
-  { id: 'att_grip_shift', name: 'Рукоятка Fortis Shift', slot: 'Цевьё / Рукоять', rank: 'MASTER', icon_url: '', modifiers: { recoil: -8, aim_switch: -9, draw_time: -7, weight: 0.09 } },
-  { id: 'att_sight_eotech', name: 'Коллиматор EOTech EXPS3', slot: 'Прицел', rank: 'VETERAN', icon_url: '', modifiers: { spread: -4, aim_switch: -3, weight: 0.25 } },
-  { id: 'att_sight_barska', name: 'Прицел Leupold 2.4x', slot: 'Прицел', rank: 'MASTER', icon_url: '', modifiers: { spread: -8, aim_switch: 8, weight: 0.36 } },
-  { id: 'att_laser_peq', name: 'ЛЦУ AN/PEQ-15', slot: 'Тактический блок', rank: 'MASTER', icon_url: '', modifiers: { hip_spread: -22, aim_switch: -4, weight: 0.18 } },
-  { id: 'att_mag_ergo', name: 'Эргономичный магазин 40 птр.', slot: 'Магазин', rank: 'MASTER', icon_url: '', modifiers: { reload: 11, aim_switch: 7, weight: 0.42 } },
+export const MOCK_EFFECT_LABELS: Record<string, string> = {
+  recoil: 'Отдача',
+  h_recoil: 'Отдача в стороны',
+  spread: 'Разброс',
+  hip_spread: 'Разброс от бедра',
+  aim_switch: 'Прицеливание',
+  draw_time: 'Доставание',
+  reload: 'Перезарядка',
+};
+
+export const MOCK_ATTACHMENTS: Array<Omit<AttachmentItem, 'effects'> & { modifiers: Record<string, number> }> = [
+  { id: 'qjwj9', name: 'Пламегаситель Lantac Dragon 7.62', slot: 'Дуло', rank: 'MASTER', icon_url: icon('attachment/barrel/qjwj9.png'), modifiers: { recoil: -14, h_recoil: -18, spread: -5, weight: 0.14 } },
+  { id: '0rp9r', name: 'ПБС-1', slot: 'Дуло', rank: 'STALKER', icon_url: icon('attachment/barrel/0rp9r.png'), modifiers: { recoil: -8, h_recoil: -10, aim_switch: 6, weight: 0.38 } },
+  { id: 'dm0z2', name: 'РК-2', slot: 'Цевьё / Рукоять', rank: 'MASTER', icon_url: icon('attachment/handgrips/dm0z2.png'), modifiers: { recoil: -12, h_recoil: -15, aim_switch: 5, weight: 0.16 } },
+  { id: 'qjr43', name: 'Тактическая рукоятка Fortis SHIFT Vertical', slot: 'Цевьё / Рукоять', rank: 'VETERAN', icon_url: icon('attachment/handgrips/qjr43.png'), modifiers: { recoil: -8, aim_switch: -9, draw_time: -7, weight: 0.09 } },
+  { id: '1rvg1', name: 'Прицел коллиматорный EoTech', slot: 'Прицел', rank: 'NEWBIE', icon_url: icon('attachment/collimator_sights/1rvg1.png'), modifiers: { spread: -4, aim_switch: -3, weight: 0.25 } },
+  { id: '1rvqr', name: 'Прицел оптический Leupold', slot: 'Прицел', rank: 'NEWBIE', icon_url: icon('attachment/collimator_sights/1rvqr.png'), modifiers: { spread: -8, aim_switch: 8, weight: 0.36 } },
+  { id: 'y3prz', name: 'Тактический блок AN/PEQ 15', slot: 'Тактический блок', rank: 'MASTER', icon_url: icon('attachment/other/y3prz.png'), modifiers: { hip_spread: -22, aim_switch: -4, weight: 0.18 } },
+  { id: 'zz96m', name: 'Магазин 5.56 NATO PMAG', slot: 'Магазин', rank: 'STALKER', icon_url: icon('attachment/mag/zz96m.png'), modifiers: { reload: 11, aim_switch: 7, weight: 0.42 } },
 ];
 
 export const MOCK_BARTER_TARGETS: BarterTarget[] = [
-  { item_id: 'w_ak15', name: 'АК-15', rank: 'MASTER', category: 'Штурмовые винтовки', settlement: 'База фракции (Север)', settlement_level: 7, icon_url: '' },
-  { item_id: 'w_a545', name: 'А-545', rank: 'MASTER', category: 'Штурмовые винтовки', settlement: 'База фракции (Север)', settlement_level: 7, icon_url: '' },
-  { item_id: 'a_centurion', name: 'Экзоброня «Центурион»', rank: 'MASTER', category: 'Боевая броня', settlement: 'База фракции (Север)', settlement_level: 7, icon_url: '' },
-  { item_id: 'a_scythian5', name: 'Комбинезон «Скиф-5»', rank: 'MASTER', category: 'Комбинированная броня', settlement: 'Бар «100 Рентген»', settlement_level: 7, icon_url: '' },
-  { item_id: 'a_saturn', name: 'Научный костюм «Сатурн»', rank: 'MASTER', category: 'Научная броня', settlement: 'База фракции (Север)', settlement_level: 7, icon_url: '' },
-  { item_id: 'c_berloga6', name: 'Контейнер «Берлога-6у»', rank: 'MASTER', category: 'Контейнеры', settlement: 'Бар «100 Рентген»', settlement_level: 6, icon_url: '' },
+  { item_id: '6wr5j', name: 'АК-15', rank: 'MASTER', category: 'Штурмовые винтовки', settlement: 'База фракции (Север)', settlement_level: 7, icon_url: icon('weapon/assault_rifle/6wr5j.png') },
+  { item_id: 'wjo4p', name: 'А-545', rank: 'MASTER', category: 'Штурмовые винтовки', settlement: 'База фракции (Север)', settlement_level: 7, icon_url: icon('weapon/assault_rifle/wjo4p.png') },
+  { item_id: '4ql1r', name: 'Бронекостюм «Центурион»', rank: 'MASTER', category: 'Боевая броня', settlement: 'База фракции (Север)', settlement_level: 7, icon_url: icon('armor/combat/4ql1r.png') },
+  { item_id: 'm06k2', name: 'Бронекостюм «Скиф-5»', rank: 'MASTER', category: 'Комбинированная броня', settlement: 'Бар «100 Рентген»', settlement_level: 7, icon_url: icon('armor/combined/m06k2.png') },
+  { item_id: '2ovr0', name: 'Комбинезон «Сатурн»', rank: 'MASTER', category: 'Научная броня', settlement: 'База фракции (Север)', settlement_level: 7, icon_url: icon('armor/scientist/2ovr0.png') },
+  { item_id: 'g35n', name: 'Контейнер «Берлога-6»', rank: 'MASTER', category: 'Контейнеры', settlement: 'Бар «100 Рентген»', settlement_level: 6, icon_url: icon('containers/g35n.png') },
 ];
 
 export const MOCK_HIDEOUT_RECIPES: HideoutRecipe[] = [
-  { id: 'h_med_sci', name: 'Научная аптечка x5', station: 'Медблок', level: 4, result_item: 'Научная аптечка', result_qty: 5, energy_cost: 40, craft_time_sec: 1200, ingredients: [{ name: 'Стимулятор', quantity: 2 }, { name: 'Антирад', quantity: 3 }, { name: 'Спирт', quantity: 2 }] },
-  { id: 'h_ammo_762', name: 'Ящик 7.62 мм БП (300 шт.)', station: 'Верстак', level: 5, result_item: '7.62 мм БП', result_qty: 300, energy_cost: 65, craft_time_sec: 2400, ingredients: [{ name: 'Порох высш. сорта', quantity: 12 }, { name: 'Вольфрамовые сердечники', quantity: 8 }, { name: 'Латунные гильзы', quantity: 20 }] },
-  { id: 'h_plate_comp', name: 'Композитная пластина IV', station: 'Верстак', level: 5, result_item: 'Композитная пластина IV', result_qty: 2, energy_cost: 55, craft_time_sec: 1800, ingredients: [{ name: 'Керамический лист', quantity: 4 }, { name: 'Кевларовая ткань', quantity: 6 }] },
-  { id: 'h_stim_epin', name: 'Эпинефрин тактический', station: 'Химлаборатория', level: 3, result_item: 'Эпинефрин', result_qty: 3, energy_cost: 35, craft_time_sec: 900, ingredients: [{ name: 'Биомасса', quantity: 4 }, { name: 'Реагенты', quantity: 5 }] },
+  { id: 'h_med_sci', icon_url: icon('supply/medicine/7ly13.png'), name: 'Научная аптечка x5', station: 'Медблок', level: 4, result_item: 'Научная аптечка', result_rank: 'STALKER', result_qty: 5, energy_cost: 40, ingredients: [{ name: 'Стимулятор', rank: 'MASTER', icon_url: icon('supply/medicine/1r2yq.png'), quantity: 2 }, { name: 'Антирад', rank: 'DEFAULT', icon_url: icon('supply/medicine/y3kgz.png'), quantity: 3 }, { name: 'Спирт', rank: 'DEFAULT', icon_url: icon('supply/drink/drmwj.png'), quantity: 2 }] },
+  { id: 'h_ammo_762', icon_url: icon('bullet/g5np.png'), name: 'Ящик 7.62 мм БП (300 шт.)', station: 'Верстак', level: 5, result_item: '7.62 мм БП', result_rank: 'DEFAULT', result_qty: 300, energy_cost: 65, ingredients: [{ name: 'Порох высш. сорта', rank: 'NEWBIE', icon_url: icon('misc/5n51.png'), quantity: 12 }, { name: 'Вольфрамовые сердечники', rank: 'NEWBIE', icon_url: icon('other/rj6gv.png'), quantity: 8 }, { name: 'Латунные гильзы', rank: 'STALKER', icon_url: icon('misc/gmmn.png'), quantity: 20 }] },
+  { id: 'h_plate_comp', icon_url: icon('other/6gk0.png'), name: 'Композитная пластина IV', station: 'Верстак', level: 5, result_item: 'Композитная пластина IV', result_rank: 'DEFAULT', result_qty: 2, energy_cost: 55, ingredients: [{ name: 'Керамический лист', rank: 'DEFAULT', icon_url: icon('other/j3rg.png'), quantity: 4 }, { name: 'Кевларовая ткань', rank: 'VETERAN', icon_url: icon('misc/1731.png'), quantity: 6 }] },
+  { id: 'h_stim_epin', icon_url: icon('supply/medicine/vjy3n.png'), name: 'Эпинефрин тактический', station: 'Химлаборатория', level: 3, result_item: 'Эпинефрин', result_rank: 'VETERAN', result_qty: 3, energy_cost: 35, ingredients: [{ name: 'Биомасса', rank: 'STALKER', icon_url: icon('misc/jowg.png'), quantity: 4 }, { name: 'Реагенты', rank: 'NEWBIE', icon_url: icon('misc/y7po.png'), quantity: 5 }] },
 ];
 
 export function mockSolveBoard(board: CellState[]): SolveResult {
@@ -621,6 +647,7 @@ export function createInitialSnowmanLive(): SnowmanLiveState {
 }
 
 export const MOCK_STATS: StatsResponse = {
+  drops: { total: 718, yellow: 256, green: 171, blue: 255, unknown: 36 },
   summary: {
     total_cards: 64,
     snowman_cards: 22,
@@ -733,34 +760,18 @@ export const MOCK_PATTERNS: PatternAnalysis = {
   consecutive_repeat_rate: 0.131,
   kfold_uniform_ev: 11.34,
   kfold_adaptive_ev: 11.36,
-  verdict: 'Распределение статистически близко к равномерному (p = 0.69). Рекомендуется равномерный приор.',
+  verdict: 'Призы выпадают случайно, любимых ячеек нет.',
 };
-
-export function mockRunBenchmark(games: number): BenchmarkResult {
-  return {
-    games,
-    solver_mean: 11.34,
-    solver_median: 11,
-    solver_p95: 15,
-    solver_avg_ms_per_move: 0.28,
-    diamond_mean: 12.69,
-    random_mean: 24.78,
-    solver_histogram: { '7': 4, '8': 18, '9': 46, '10': 82, '11': 114, '12': 98, '13': 69, '14': 41, '15': 20, '16': 8 },
-    diamond_histogram: { '8': 8, '9': 24, '10': 49, '11': 72, '12': 95, '13': 92, '14': 71, '15': 46, '16': 27, '17': 16 },
-    random_histogram: { '18': 14, '20': 38, '22': 72, '24': 112, '26': 124, '28': 96, '30': 44 },
-    elapsed_ms: Math.max(25, Math.round(games * 1.4)),
-  };
-}
 
 export function mockCalcBuild(input: BuildInput): BuildCalcResult {
   const armor = MOCK_ITEMS.find((i) => i.id === input.armor_id);
   const container = MOCK_ITEMS.find((i) => i.id === input.container_id);
   const armorUpMult = 1 + input.armor_upgrade * 0.015;
   let br = (armor?.raw_stats.bullet_res ?? 0) * armorUpMult;
-  let vitality = 100;
+  let vitality = 0;
   let speed = (armor?.raw_stats.speed ?? 0) + (container?.raw_stats.speed ?? 0);
   let stamina = 0;
-  let healing = 100;
+  let healing = 0;
   let carry = armor?.raw_stats.carry_weight ?? 0;
 
   const eff = (container?.raw_stats.effectiveness ?? 100) / 100;
@@ -809,13 +820,14 @@ export function mockCalcBuild(input: BuildInput): BuildCalcResult {
     .filter((c) => c.overloaded)
     .map((c) => `Перегруз по заражению «${c.label}»: +${c.value.toFixed(2)} (порог ${c.threshold.toFixed(2)})`);
 
-  const ehp = Number(((vitality * (100 + br)) / 100).toFixed(1));
+  const hp = 100 + vitality;
+  const ehp = Number(((hp * (100 + br)) / 100).toFixed(1));
   return {
     ehp,
-    hp: Number(vitality.toFixed(1)),
+    hp: Number(hp.toFixed(1)),
     bullet_resistance: Number(br.toFixed(1)),
     vitality: Number(vitality.toFixed(1)),
-    speed_pct: Number((100 + speed).toFixed(1)),
+    speed_pct: Number(speed.toFixed(1)),
     stamina_regen: Number(stamina.toFixed(1)),
     healing_effectiveness: Number(healing.toFixed(1)),
     carry_weight: Number(carry.toFixed(1)),
@@ -830,7 +842,7 @@ export function mockCalcBuild(input: BuildInput): BuildCalcResult {
       ehp,
       bullet_resistance: Number(br.toFixed(1)),
       vitality: Number(vitality.toFixed(1)),
-      speed_pct: Number((100 + speed).toFixed(1)),
+      speed_pct: Number(speed.toFixed(1)),
       healing_effectiveness: Number(healing.toFixed(1)),
     },
   };
@@ -839,44 +851,44 @@ export function mockCalcBuild(input: BuildInput): BuildCalcResult {
 export const MOCK_SAVED_BUILDS: SavedBuild[] = [
   {
     id: 'bld_tank_cent',
-    name: 'Центурион · ПВП Жир (Берлога-6у)',
+    name: 'Центурион · ПВП Жир (Берлога-6)',
     updated_at: '2026-12-17 13:15',
     input: {
-      armor_id: 'a_centurion',
+      armor_id: '4ql1r',
       armor_upgrade: 15,
-      container_id: 'c_berloga6',
+      container_id: 'g35n',
       artifacts: [
-        { item_id: 'art_atom', quality_pct: 128, upgrade: 15 },
-        { item_id: 'art_prism', quality_pct: 132, upgrade: 15 },
-        { item_id: 'art_prism', quality_pct: 124, upgrade: 15 },
-        { item_id: 'art_shard', quality_pct: 130, upgrade: 15 },
-        { item_id: 'art_shard', quality_pct: 125, upgrade: 15 },
-        { item_id: 'art_sun', quality_pct: 122, upgrade: 15 },
+        { item_id: 'wg53', quality_pct: 128, upgrade: 15 },
+        { item_id: 'y5w3', quality_pct: 132, upgrade: 15 },
+        { item_id: 'y5w3', quality_pct: 124, upgrade: 15 },
+        { item_id: '5rwq', quality_pct: 130, upgrade: 15 },
+        { item_id: '5rwq', quality_pct: 125, upgrade: 15 },
+        { item_id: 'qoq6', quality_pct: 122, upgrade: 15 },
       ],
     },
     summary_ehp: 618.4,
     summary_br: 472.6,
-    summary_speed: 95.8,
+    summary_speed: -4.2,
   },
   {
     id: 'bld_speed_skif',
     name: 'Скиф-5 · Мобильность (Улей)',
     updated_at: '2026-12-16 20:40',
     input: {
-      armor_id: 'a_scythian5',
+      armor_id: 'm06k2',
       armor_upgrade: 15,
-      container_id: 'c_uley',
+      container_id: 'p92d',
       artifacts: [
-        { item_id: 'art_atom', quality_pct: 120, upgrade: 15 },
-        { item_id: 'art_bracelet', quality_pct: 135, upgrade: 15 },
-        { item_id: 'art_bracelet', quality_pct: 130, upgrade: 15 },
-        { item_id: 'art_shard', quality_pct: 122, upgrade: 15 },
-        { item_id: 'art_prism', quality_pct: 126, upgrade: 15 },
+        { item_id: 'wg53', quality_pct: 120, upgrade: 15 },
+        { item_id: 'kqgy', quality_pct: 135, upgrade: 15 },
+        { item_id: 'kqgy', quality_pct: 130, upgrade: 15 },
+        { item_id: '5rwq', quality_pct: 122, upgrade: 15 },
+        { item_id: 'y5w3', quality_pct: 126, upgrade: 15 },
       ],
     },
     summary_ehp: 492.1,
     summary_br: 368.2,
-    summary_speed: 118.4,
+    summary_speed: 18.4,
   },
 ];
 
@@ -896,7 +908,7 @@ export function mockCalcTtk(input: TtkInput): TtkResult {
   const piercing = b?.raw_stats.piercing ?? 20;
   const effBr = Math.max(0, input.target_bullet_res * (1 - piercing / 100));
   const mitigation = 100 / (100 + effBr);
-  const targetHp = Math.max(1, input.target_hp * (input.target_vitality / 100));
+  const targetHp = Math.max(1, input.target_hp * (1 + input.target_vitality / 100));
 
   const points: TtkPoint[] = [];
   const step = 5;
@@ -935,55 +947,40 @@ export function mockCalcTtk(input: TtkInput): TtkResult {
 
 export function mockCalcModules(weaponId: string, attachmentIds: string[]): ModuleCalcResult {
   const w = MOCK_ITEMS.find((i) => i.id === weaponId) ?? MOCK_ITEMS[0];
-  const base: Record<string, number> = {
-    recoil: w.raw_stats.recoil ?? 0.45,
-    h_recoil: w.raw_stats.h_recoil ?? 0.21,
-    spread: w.raw_stats.spread ?? 0.28,
-    hip_spread: w.raw_stats.hip_spread ?? 2.5,
-    aim_switch: w.raw_stats.aim_switch ?? 0.23,
-    draw_time: w.raw_stats.draw_time ?? 0.62,
-    reload: w.raw_stats.reload ?? 2.5,
-    weight: w.raw_stats.weight ?? 3.5,
+  const mods = attachmentIds.flatMap((id) => MOCK_ATTACHMENTS.find((a) => a.id === id) ?? []);
+  const rows: Array<[key: string, label: string, unit: string, base: number]> = [
+    ['recoil', 'Вертикальная отдача', '°', w.raw_stats.recoil ?? 0.45],
+    ['h_recoil', 'Горизонтальная отдача', '°', w.raw_stats.h_recoil ?? 0.21],
+    ['spread', 'Разброс', '°', w.raw_stats.spread ?? 0.28],
+    ['hip_spread', 'Разброс от бедра', '°', w.raw_stats.hip_spread ?? 2.5],
+    ['aim_switch', 'Прицеливание', 'с', w.raw_stats.aim_switch ?? 0.23],
+    ['draw_time', 'Доставание', 'с', w.raw_stats.draw_time ?? 0.62],
+    ['reload', 'Перезарядка', 'с', w.raw_stats.reload ?? 2.5],
+    ['weight', 'Вес', 'кг', w.raw_stats.weight ?? 3.5],
+  ];
+  return {
+    weapon_name: w.name,
+    stats: rows.map(([key, label, unit, base]) => {
+      const sum = mods.reduce((total, a) => total + (a.modifiers[key] ?? 0), 0);
+      const modified = key === 'weight' ? base + sum : base * (1 + sum / 100);
+      const delta = modified - base;
+      return { key, label, unit, base, modified, delta, delta_pct: (delta / base) * 100, higher_is_better: false };
+    }),
   };
-  const pct: Record<string, number> = {};
-  for (const k of Object.keys(base)) pct[k] = 0;
-
-  let extraWeight = 0;
-  for (const id of attachmentIds) {
-    const att = MOCK_ATTACHMENTS.find((a) => a.id === id);
-    if (!att) continue;
-    for (const [k, v] of Object.entries(att.modifiers)) {
-      if (k === 'weight') extraWeight += v;
-      else pct[k] = (pct[k] ?? 0) + v;
-    }
-  }
-
-  const modified: Record<string, number> = {};
-  const deltas_pct: Record<string, number> = {};
-  for (const [k, val] of Object.entries(base)) {
-    if (k === 'weight') {
-      modified[k] = Number((val + extraWeight).toFixed(2));
-      deltas_pct[k] = Number(((extraWeight / Math.max(0.1, val)) * 100).toFixed(1));
-    } else {
-      modified[k] = Number((val * (1 + (pct[k] ?? 0) / 100)).toFixed(3));
-      deltas_pct[k] = Number((pct[k] ?? 0).toFixed(1));
-    }
-  }
-  return { weapon_name: w.name, base, modified, deltas_pct };
 }
 
 export function mockCalcBarterTree(targetId: string, ownedIds: string[]): BarterTreeResult {
   const owned = new Set(ownedIds);
   const target = MOCK_BARTER_TARGETS.find((t) => t.item_id === targetId) ?? MOCK_BARTER_TARGETS[0];
 
-  const isOwnedT2 = owned.has('barter_tier2');
-  const isOwnedT1 = owned.has('barter_tier1');
+  const isOwnedT2 = owned.has('7lrz3');
+  const isOwnedT1 = owned.has('g4mdp');
 
   const root = {
     item_id: target.item_id,
     name: target.name,
     rank: target.rank,
-    icon_url: '',
+    icon_url: target.icon_url,
     settlement: target.settlement,
     settlement_level: target.settlement_level,
     quantity: 1,
@@ -992,10 +989,10 @@ export function mockCalcBarterTree(targetId: string, ownedIds: string[]): Barter
     trade_coins: 0,
     children: [
       {
-        item_id: 'barter_tier2',
-        name: target.item_id.startsWith('a_') ? 'Броня предыдущего тира (Ветеран)' : 'Оружие предыдущего тира (Ветеран)',
+        item_id: '7lrz3',
+        name: 'АК-103',
         rank: 'VETERAN',
-        icon_url: '',
+        icon_url: icon('weapon/assault_rifle/7lrz3.png'),
         settlement: 'Бар «100 Рентген»',
         settlement_level: 7,
         quantity: 1,
@@ -1006,10 +1003,10 @@ export function mockCalcBarterTree(targetId: string, ownedIds: string[]): Barter
           ? []
           : [
               {
-                item_id: 'barter_tier1',
-                name: 'Базовая заготовка (Сталкер)',
-                rank: 'STALKER',
-                icon_url: '',
+                item_id: 'g4mdp',
+                name: 'АК-12',
+                rank: 'VETERAN',
+                icon_url: icon('weapon/assault_rifle/g4mdp.png'),
                 settlement: 'Бар «100 Рентген»',
                 settlement_level: 4,
                 quantity: 1,
@@ -1021,23 +1018,23 @@ export function mockCalcBarterTree(targetId: string, ownedIds: string[]): Barter
             ],
       },
       {
-        item_id: 'res_serum',
+        item_id: '9dk7l',
         name: 'Аномальная сыворотка',
         rank: 'MASTER',
-        icon_url: '',
+        icon_url: icon('other/9dk7l.png'),
         quantity: 55,
-        owned: owned.has('res_serum'),
+        owned: owned.has('9dk7l'),
         money: 0,
         trade_coins: 0,
         children: [],
       },
       {
-        item_id: 'res_quantum',
+        item_id: '77ov6',
         name: 'Квантовая батарея',
         rank: 'MASTER',
-        icon_url: '',
+        icon_url: icon('other/77ov6.png'),
         quantity: 45,
-        owned: owned.has('res_quantum'),
+        owned: owned.has('77ov6'),
         money: 0,
         trade_coins: 0,
         children: [],
@@ -1045,17 +1042,17 @@ export function mockCalcBarterTree(targetId: string, ownedIds: string[]): Barter
     ],
   };
 
-  const shopping: Array<{ item_id: string; name: string; icon_url: string; quantity: number; category: string }> = [];
-  if (!owned.has('res_serum')) shopping.push({ item_id: 'res_serum', name: 'Аномальная сыворотка', icon_url: '', quantity: 55, category: 'Север' });
-  if (!owned.has('res_quantum')) shopping.push({ item_id: 'res_quantum', name: 'Квантовая батарея', icon_url: '', quantity: 45, category: 'Север' });
+  const shopping: Array<{ item_id: string; name: string; rank: string; icon_url: string; quantity: number; category: string }> = [];
+  if (!owned.has('9dk7l')) shopping.push({ item_id: '9dk7l', rank: 'MASTER', name: 'Аномальная сыворотка', icon_url: icon('other/9dk7l.png'), quantity: 55, category: 'Север' });
+  if (!owned.has('77ov6')) shopping.push({ item_id: '77ov6', rank: 'MASTER', name: 'Квантовая батарея', icon_url: icon('other/77ov6.png'), quantity: 45, category: 'Север' });
   if (!isOwnedT2) {
-    shopping.push({ item_id: 'res_substance', name: 'Вещество 07270', icon_url: '', quantity: 140, category: 'Север' });
-    shopping.push({ item_id: 'res_fern', name: 'Северный мох', icon_url: '', quantity: 110, category: 'Север' });
-    shopping.push({ item_id: 'res_gamma', name: 'Фрагмент данных «Гамма»', icon_url: '', quantity: 75, category: 'Сигналы' });
+    shopping.push({ item_id: 'vn0wr', rank: 'MASTER', name: 'Вещество 07270', icon_url: icon('other/vn0wr.png'), quantity: 140, category: 'Север' });
+    shopping.push({ item_id: '6ol3p', rank: 'VETERAN', name: 'Северный мох', icon_url: icon('other/6ol3p.png'), quantity: 110, category: 'Север' });
+    shopping.push({ item_id: '191ng', rank: 'MASTER', name: 'Фрагмент данных «Гамма»', icon_url: icon('other/191ng.png'), quantity: 75, category: 'Сигналы' });
   }
   if (!isOwnedT2 && !isOwnedT1) {
-    shopping.push({ item_id: 'res_beta', name: 'Фрагмент данных «Бета»', icon_url: '', quantity: 50, category: 'Сигналы' });
-    shopping.push({ item_id: 'res_copper', name: 'Медная проволока', icon_url: '', quantity: 90, category: 'Бар' });
+    shopping.push({ item_id: 'olzr6', rank: 'VETERAN', name: 'Фрагмент данных «Бета»', icon_url: icon('other/olzr6.png'), quantity: 50, category: 'Сигналы' });
+    shopping.push({ item_id: 'olz36', rank: 'NEWBIE', name: 'Моток медной проволоки', icon_url: icon('other/olz36.png'), quantity: 90, category: 'Бар' });
   }
 
   const totalMoney = 1200000 + (isOwnedT2 ? 0 : 480000) + (isOwnedT2 || isOwnedT1 ? 0 : 160000);
@@ -1153,16 +1150,20 @@ export function mockCalcEconomy(kind: 'battlepass' | 'arsenal' | 'donate', param
       headline_label: `До уровня ${target} (${needPts.toLocaleString('ru-RU')} очков)`,
       rows: [
         { label: 'Осталось уровней', value: `${Math.max(0, target - cur)}` },
-        { label: 'Необходимо очков БП', value: needPts.toLocaleString('ru-RU'), accent: 'gold' },
+        { label: 'Нужно очков', value: needPts.toLocaleString('ru-RU'), accent: 'gold' },
         { label: 'Очков в день', value: dailyPts.toLocaleString('ru-RU') },
-        { label: 'Задач (по 500 очк.)', value: `${Math.ceil(needPts / 500)} шт.`, accent: 'ok' },
+        {
+          label: 'Чтобы успеть, в день',
+          value: Math.round(needPts / Math.max(1, params.days_left ?? 45)).toLocaleString('ru-RU'),
+          accent: days <= (params.days_left ?? 45) ? 'ok' : 'danger',
+        },
       ],
     };
   }
   if (kind === 'arsenal') {
     const repNeed = Math.max(0, (params.target_rep ?? 12000) - (params.current_rep ?? 2400));
-    const rubPerRep = params.rub_per_rep ?? 850;
-    const totalRub = repNeed * rubPerRep;
+    const rubPerRep = (params.item_price ?? 180000) / Math.max(1, params.rep_per_item ?? 250);
+    const totalRub = Math.ceil(repNeed / Math.max(1, params.rep_per_item ?? 250)) * (params.item_price ?? 180000);
     return {
       kind,
       headline_value: `${(totalRub / 1_000_000).toFixed(2)} млн`,
@@ -1177,7 +1178,7 @@ export function mockCalcEconomy(kind: 'battlepass' | 'arsenal' | 'donate', param
   }
   const scCost = Math.max(1, params.stalcoins ?? 1000);
   const aucPrice = params.auction_price ?? 1450000;
-  const taxPct = params.tax_pct ?? 5;
+  const taxPct = params.auction_tax_pct ?? 5;
   const net = Math.round(aucPrice * (1 - taxPct / 100));
   const rubPerSc = Math.round(net / scCost);
   return {
@@ -1199,8 +1200,8 @@ export const MOCK_TIER_LISTS: TierList[] = [
     name: 'Мета-оружие Севера (Мастер)',
     updated_at: '2026-12-17 12:00',
     tiers: {
-      S: MOCK_ITEMS.filter((i) => ['w_ak15', 'w_a545'].includes(i.id)),
-      A: MOCK_ITEMS.filter((i) => ['w_fn2000t', 'w_vss_m'].includes(i.id)),
+      S: MOCK_ITEMS.filter((i) => ['6wr5j', 'wjo4p'].includes(i.id)),
+      A: MOCK_ITEMS.filter((i) => ['knl30', 'zz2ky'].includes(i.id)),
       B: [],
       C: [],
       D: [],
@@ -1223,11 +1224,11 @@ export const MOCK_MAP_STATE: MapState = {
 
 export const MOCK_DIAGNOSTICS: DiagnosticsResult = {
   checks: [
-    { id: 'window', label: 'Окно игры STALZONE / STALCRAFT', status: 'ok', detail: 'Обнаружено: STALZONE (1920x1080, Borderless)' },
-    { id: 'dpi', label: 'Масштаб Windows DPI', status: 'ok', detail: '100% (1.0x) — точное совпадение координат' },
-    { id: 'wda', label: 'Защита захвата WDA_EXCLUDEFROMCAPTURE', status: 'ok', detail: 'Активна (0x11) — оверлей скрыт от OBS и CV' },
-    { id: 'hotkeys', label: 'Глобальные хоткеи Win32', status: 'ok', detail: 'F6–F10, Alt+M, Alt+Shift+M свободны' },
-    { id: 'exbo_db', label: 'Локальная база EXBO (exbo_db.zst)', status: 'ok', detail: '2 415 предметов · загрузка 9.4 мс' },
+    { id: 'window', label: 'Игра', status: 'ok', detail: 'STALZONE, 1920×1080' },
+    { id: 'dpi', label: 'Масштаб экрана', status: 'ok', detail: '100%' },
+    { id: 'wda', label: 'Подсказки не видны на стриме', status: 'ok', detail: 'OBS и скриншоты их не захватят' },
+    { id: 'hotkeys', label: 'Горячие клавиши', status: 'ok', detail: 'Все работают' },
+    { id: 'exbo_db', label: 'База предметов', status: 'ok', detail: 'Предметов: 2 415' },
   ],
   game_window_found: true,
   game_window_title: 'STALZONE',
@@ -1244,7 +1245,77 @@ export const MOCK_MEMORY: MemoryStats = {
   capture_sleeping: false,
 };
 
-export function toItemSummary(item: ItemDetail): ItemSummary {
+const entry = (id: string, label: string, count: number, groups: CategoryEntry[] = []): CategoryEntry => ({
+  id,
+  label,
+  count,
+  groups,
+});
+
+export const MOCK_CATEGORIES: CategoryEntry[] = [
+  entry('@weapon', 'Оружие', 358, [
+    entry('@weapon/assault_rifle', 'Автоматы', 141),
+    entry('@weapon/sniper_rifle', 'Снайперские винтовки', 63),
+  ]),
+  entry('@gear', 'Броня', 212, [entry('@gear/combat', 'Боевая', 48), entry('@gear/combined', 'Комбинированная', 41)]),
+  entry('@artefact', 'Артефакты', 103, [
+    entry('@artefact/electrophysical', 'Электрофизические', 27),
+    entry('@artefact/biochemical', 'Биохимические', 24),
+  ]),
+  entry('@storage', 'Контейнеры и рюкзаки', 96, [entry('@storage/container', 'Контейнеры', 42)]),
+];
+
+/** Numbers here only look believable; the real ones come from the game tables in Rust. */
+export function mockItemDetail(id: string, level: number, quality: number): ItemDetail | null {
+  const item = MOCK_ITEMS.find((i) => i.id === id);
+  if (!item) return null;
+  const isArtefact = item.category.startsWith('artefact');
+  const upgradable = /^(weapon|armor|artefact)/.test(item.category);
+  const growth = (isArtefact ? quality / 100 : 1) * (1 + level * (isArtefact ? 0.02 : 0.015));
+  const ref = (i: number, amount: number): ItemRef => {
+    const other = MOCK_ITEMS[i];
+    return { item_id: other.id, name: other.name, rank: other.rank, icon_url: other.icon_url, amount };
+  };
+  return {
+    ...toItemSummary(item),
+    description: item.description,
+    stats: item.stats.map((s) => {
+      const grows = growth !== 1 && s.numeric !== undefined && /damage|bullet_res|vitality|speed|stamina|healing/.test(s.key);
+      const numeric = grows ? Math.round((s.numeric ?? 0) * growth * 100) / 100 : s.numeric;
+      return {
+        key: s.key,
+        label: s.label,
+        value: grows ? s.value.replace(/-?\d+([.,]\d+)?/, String(numeric)) : s.value,
+        numeric,
+        tone: s.group === 'Свойства' ? 'good' : s.group === 'Заражения' ? 'bad' : 'neutral',
+        changed: grows,
+      };
+    }),
+    upgradable,
+    has_quality: isArtefact,
+    tradable: !item.category.startsWith('containers'),
+    from_anomaly: isArtefact,
+    barter: isArtefact
+      ? []
+      : [
+          {
+            places: ['Бар', 'Росток'],
+            level: 4,
+            offers: [
+              { money: 250000, trade_coins: 0, items: [ref(0, 1), ref(8, 12), ref(9, 40)] },
+              { money: 0, trade_coins: 35, items: [ref(1, 1)] },
+            ],
+          },
+        ],
+    crafts: item.category.startsWith('containers')
+      ? [{ bench: 'Верстак', amount: 1, skills: ['Инженер 3'], energy: 120, items: [ref(2, 2), ref(3, 6)] }]
+      : [],
+    used_in_barter: [ref(1, 1), ref(2, 1)],
+    used_in_crafts: [],
+  };
+}
+
+export function toItemSummary(item: ItemSummary): ItemSummary {
   return {
     id: item.id,
     name: item.name,

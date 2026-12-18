@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use snowman_core::{BoardState, CellObservation, Rarity, SnowmanSolver, NUM_CELLS, NUM_LEGENDARIES};
 
 use crate::cell_classifier::CellDebugInfo;
+use crate::grid_detector::LotteryEvidence;
 
 /// Output produced by `StateTracker` on every captured frame.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,11 +34,14 @@ pub struct StateTracker {
     pub min_valid_cells_visible: usize,
     pub hide_after_missing_frames: usize,
     pub conflict_recovery_frames: usize,
+    /// Consecutive lottery frames needed before the overlay appears in live capture.
+    pub show_after_frames: usize,
 
     pub board: BoardState,
     pub lottery_visible: bool,
     pub detected_game_mode: Option<String>,
 
+    present_streak: usize,
     missing_streak: usize,
     reset_streak: usize,
     small_reset_streak: usize,
@@ -78,9 +82,11 @@ impl StateTracker {
             min_valid_cells_visible,
             hide_after_missing_frames: hide_after_missing_frames.max(1),
             conflict_recovery_frames: conflict_recovery_frames.max(2),
+            show_after_frames: 2,
             board: BoardState::new(),
             lottery_visible: false,
             detected_game_mode: None,
+            present_streak: 0,
             missing_streak: 0,
             reset_streak: 0,
             small_reset_streak: 0,
@@ -199,6 +205,61 @@ impl StateTracker {
         }
     }
 
+    /// Register a frame without the lottery. `weight` is how strongly it counts towards hiding.
+    ///
+    /// The tracked board is kept: closing the lottery to look at the map must not change it.
+    fn note_missing_frame(&mut self, valid_count: usize, weight: usize) -> TrackerUpdate {
+        self.present_streak = 0;
+        self.missing_streak += weight;
+        if self.missing_streak >= self.hide_after_missing_frames {
+            self.lottery_visible = false;
+            self.pending.clear();
+            self.reset_streak = 0;
+            self.small_reset_streak = 0;
+            self.recovery_key = None;
+            self.recovery_streak = 0;
+        }
+        self.unchanged_update(valid_count, "Окно лотереи скрыто")
+    }
+
+    fn unchanged_update(&self, valid_count: usize, status: &str) -> TrackerUpdate {
+        TrackerUpdate {
+            lottery_visible: self.lottery_visible,
+            board: self.board.clone(),
+            board_changed: false,
+            conflict_warning: false,
+            completed_card_clicks: None,
+            completed_card_duration_sec: 0.0,
+            full_reveal_detected: false,
+            detected_game_mode: self.detected_game_mode.clone(),
+            valid_cells_count: valid_count,
+            status_message: status.to_string(),
+        }
+    }
+
+    /// Consume one live frame, but only if it really shows the lottery.
+    ///
+    /// A frame that merely resembles a 5x6 grid (the world map, an inventory) is treated as
+    /// "lottery closed": it neither shows the overlay nor touches the tracked board.
+    pub fn process_live_frame(
+        &mut self,
+        cell_infos: &[CellDebugInfo],
+        valid_count: usize,
+        evidence: &LotteryEvidence,
+    ) -> TrackerUpdate {
+        if valid_count >= self.min_valid_cells_visible {
+            if !evidence.is_lottery() {
+                // Something else fills the area, so hide in half the usual number of frames.
+                return self.note_missing_frame(valid_count, 2);
+            }
+            self.present_streak += 1;
+            if !self.lottery_visible && self.present_streak < self.show_after_frames {
+                return self.unchanged_update(valid_count, "Проверка окна лотереи...");
+            }
+        }
+        self.process_frame_with_mode(cell_infos, valid_count, evidence.tab_mode)
+    }
+
     /// Consume one classified frame (30 cells) and emit a stabilized `TrackerUpdate`.
     pub fn process_frame(
         &mut self,
@@ -232,27 +293,7 @@ impl StateTracker {
 
         // 1. Presence / Auto-hide check
         if valid_count < self.min_valid_cells_visible {
-            self.missing_streak += 1;
-            if self.missing_streak >= self.hide_after_missing_frames {
-                self.lottery_visible = false;
-                self.pending.clear();
-                self.reset_streak = 0;
-                self.small_reset_streak = 0;
-                self.recovery_key = None;
-                self.recovery_streak = 0;
-            }
-            return TrackerUpdate {
-                lottery_visible: self.lottery_visible,
-                board: self.board.clone(),
-                board_changed: false,
-                conflict_warning: false,
-                completed_card_clicks: None,
-                completed_card_duration_sec: 0.0,
-                full_reveal_detected: false,
-                detected_game_mode: self.detected_game_mode.clone(),
-                valid_cells_count: valid_count,
-                status_message: "Окно лотереи скрыто".to_string(),
-            };
+            return self.note_missing_frame(valid_count, 1);
         }
 
         self.missing_streak = 0;

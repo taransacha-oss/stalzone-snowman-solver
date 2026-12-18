@@ -3,6 +3,7 @@
 //! Opens a fullscreen virtual-desktop translucent Win32 overlay with a crosshair cursor.
 //! Dragging a rectangle previews the 5x6 cells live; releasing confirms, Esc/RMB cancels.
 
+use app_i18n::tr;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
@@ -88,8 +89,8 @@ fn run_calibrator_modal() -> Option<OverlayGridRect> {
         let (vx, vy, vw, vh) = get_virtual_screen_rect();
         let hinstance = GetModuleHandleW(null());
         let id = CAL_CLASS_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let class_name = to_wide(&format!("StalzoneMasterCalibrator_{}", id));
-        let title = to_wide("Stalzone Master — Калибровка сетки 5x6");
+        let class_name = to_wide(&format!("SkhronCalibrator_{}", id));
+        let title = to_wide("Skhron: grid calibration");
 
         let cursor = LoadCursorW(null_mut(), IDC_CROSS);
         let wc = WNDCLASSEXW {
@@ -421,9 +422,11 @@ unsafe fn paint_calibrator(hwnd: HWND) {
     if !hfont.is_null() {
         let old_f = SelectObject(mem_dc, hfont);
         SetTextColor(mem_dc, 0x00F5_ECE6); // light text
-        let msg = to_wide(
-            "Выделите сетку 5x6 мышью  |  Отпустите — сохранить  |  Esc / ПКМ — отмена",
-        );
+        let msg = to_wide(tr(
+            "Обведи поле 5 на 6 мышью. Esc отменит",
+            "Drag a box around the 5 by 6 grid. Esc cancels",
+            "Обведи поле 5 на 6 мишею. Esc скасує",
+        ));
         let mut r = RECT {
             left: banner_x,
             top: banner_y,

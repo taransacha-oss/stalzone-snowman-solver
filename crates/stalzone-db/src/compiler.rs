@@ -2,7 +2,7 @@ use crate::schema::*;
 use crate::{DbError, Result};
 use flate2::read::GzDecoder;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::Path;
@@ -10,199 +10,192 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tar::Archive;
 
 /// Snapshot file magic header to validate binary format & schema version.
-const SNAPSHOT_MAGIC: &[u8; 8] = b"SZDB0001";
+const SNAPSHOT_MAGIC: &[u8; 8] = b"SZDB0002";
 
 #[derive(Debug, Default)]
 struct RawVariant {
     weapon_start_damage: Option<f32>,
     weapon_end_damage: Option<f32>,
     armor_bullet_resistance: Option<f32>,
+    /// First value of every stat: the second one, painted gold, is only the difference.
+    values: HashMap<String, (f32, f32)>,
 }
 
-/// Compile an `ExboDatabase` directly from an official EXBO `.tar.gz` stream.
-pub fn compile_from_tar_gz<R: Read>(reader: R, commit_sha: String) -> Result<ExboDatabase> {
-    let gz = GzDecoder::new(reader);
-    let mut archive = Archive::new(gz);
+/// Files of one realm picked out of the tarball.
+#[derive(Default)]
+struct RealmFiles {
+    listing: Option<Vec<u8>>,
+    barter: Option<Vec<u8>>,
+    hideout: Option<Vec<u8>>,
+    stats: Option<Vec<u8>>,
+    items: HashMap<String, Vec<u8>>,
+    variants: HashMap<String, HashMap<u8, RawVariant>>,
+}
 
-    let mut listing_bytes: Option<Vec<u8>> = None;
-    let mut barter_bytes: Option<Vec<u8>> = None;
-    let mut hideout_bytes: Option<Vec<u8>> = None;
-    let mut stats_bytes: Option<Vec<u8>> = None;
-    let mut item_files: HashMap<String, Vec<u8>> = HashMap::new();
-    let mut variants: HashMap<String, HashMap<u8, RawVariant>> = HashMap::new();
+impl RealmFiles {
+    /// `rel` starts right after the realm folder, for example `/items/weapon/pistol/0n9q.json`.
+    fn take(&mut self, rel: &str, reader: &mut impl Read) -> Result<()> {
+        if !rel.ends_with(".json") {
+            return Ok(());
+        }
+        let mut buf = Vec::new();
+        match rel {
+            "/listing.json" | "/barter_recipes.json" | "/hideout_recipes.json" | "/stats.json" => {
+                reader.read_to_end(&mut buf)?;
+                match rel {
+                    "/listing.json" => self.listing = Some(buf),
+                    "/barter_recipes.json" => self.barter = Some(buf),
+                    "/hideout_recipes.json" => self.hideout = Some(buf),
+                    _ => self.stats = Some(buf),
+                }
+            }
+            _ if !rel.starts_with("/items/") => {}
+            _ => match rel.split_once("/_variants/") {
+                // `/items/.../_variants/0r2g1/15.json`
+                Some((_, tail)) => {
+                    let Some((item_id, file)) = tail.split_once('/') else {
+                        return Ok(());
+                    };
+                    let level = file.trim_end_matches(".json").parse::<u8>().unwrap_or(0);
+                    if (1..=15).contains(&level) {
+                        reader.read_to_end(&mut buf)?;
+                        if let Ok(val) = serde_json::from_slice::<Value>(&buf) {
+                            self.variants
+                                .entry(item_id.to_string())
+                                .or_default()
+                                .insert(level, extract_variant_stats(&val));
+                        }
+                    }
+                }
+                None => {
+                    reader.read_to_end(&mut buf)?;
+                    self.items.insert(rel.to_string(), buf);
+                }
+            },
+        }
+        Ok(())
+    }
+}
+
+/// Compile the databases of both realms from an official EXBO `.tar.gz` stream.
+pub fn compile_from_tar_gz<R: Read>(reader: R, commit_sha: String) -> Result<Vec<ExboDatabase>> {
+    let mut archive = Archive::new(GzDecoder::new(reader));
+    let mut files = [RealmFiles::default(), RealmFiles::default()];
 
     for entry_res in archive.entries()? {
         let mut entry = entry_res?;
         if !entry.header().entry_type().is_file() {
             continue;
         }
-        let path_cow = entry.path()?;
-        let path_str = path_cow.to_string_lossy().replace('\\', "/");
-
-        // Strip top-level tarball prefix (e.g. "stalzone-database-main/")
-        let rel = match path_str.find("/ru/") {
-            Some(idx) => &path_str[idx + 1..], // "ru/..."
-            None => continue,
-        };
-
-        if !rel.ends_with(".json") {
+        let path = entry.path()?.to_string_lossy().replace('\\', "/");
+        // The first folder is "stalzone-database-main", the second one names the realm.
+        let mut parts = path.splitn(3, '/');
+        let (Some(_), Some(folder), Some(rest)) = (parts.next(), parts.next(), parts.next()) else {
             continue;
-        }
-
-        if rel == "ru/listing.json" {
-            let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
-            listing_bytes = Some(buf);
-        } else if rel == "ru/barter_recipes.json" {
-            let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
-            barter_bytes = Some(buf);
-        } else if rel == "ru/hideout_recipes.json" {
-            let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
-            hideout_bytes = Some(buf);
-        } else if rel == "ru/stats.json" {
-            let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
-            stats_bytes = Some(buf);
-        } else if let Some(after_ru) = rel.strip_prefix("ru") {
-            // e.g. "/items/weapon/assault_rifle/0r2g1.json" or "/items/.../_variants/0r2g1/15.json"
-            if let Some(var_idx) = after_ru.find("/_variants/") {
-                let tail = &after_ru[var_idx + "/_variants/".len()..];
-                let mut parts = tail.split('/');
-                if let (Some(item_id), Some(lvl_file)) = (parts.next(), parts.next()) {
-                    if let Some(lvl_str) = lvl_file.strip_suffix(".json") {
-                        if let Ok(lvl) = lvl_str.parse::<u8>() {
-                            if (1..=15).contains(&lvl) {
-                                let mut buf = Vec::new();
-                                entry.read_to_end(&mut buf)?;
-                                if let Ok(val) = serde_json::from_slice::<Value>(&buf) {
-                                    let rv = extract_variant_stats(&val);
-                                    variants
-                                        .entry(item_id.to_string())
-                                        .or_default()
-                                        .insert(lvl, rv);
-                                }
-                            }
-                        }
-                    }
-                }
-            } else if after_ru.starts_with("/items/") {
-                let mut buf = Vec::new();
-                entry.read_to_end(&mut buf)?;
-                item_files.insert(after_ru.to_string(), buf);
-            }
+        };
+        if let Some(i) = Realm::ALL.iter().position(|r| r.folder() == folder) {
+            files[i].take(&format!("/{rest}"), &mut entry)?;
         }
     }
 
-    let listing_raw = listing_bytes.ok_or_else(|| {
-        DbError::Parse("Missing ru/listing.json in EXBO database tarball".into())
+    Realm::ALL
+        .into_iter()
+        .zip(files)
+        .map(|(realm, f)| compile_realm(realm, f, commit_sha.clone()))
+        .collect()
+}
+
+fn compile_realm(realm: Realm, files: RealmFiles, commit_sha: String) -> Result<ExboDatabase> {
+    let listing_raw = files.listing.ok_or_else(|| {
+        DbError::Parse(format!(
+            "Missing {}/listing.json in EXBO database tarball",
+            realm.folder()
+        ))
     })?;
     let listing: Vec<Value> = serde_json::from_slice(&listing_raw)?;
 
-    let mut items = Vec::with_capacity(listing.len());
-    let mut seen_ids: HashMap<String, usize> = HashMap::with_capacity(listing.len());
+    let mut items: Vec<ItemRecord> = Vec::with_capacity(listing.len());
+    let mut seen_ids: HashSet<String> = HashSet::with_capacity(listing.len());
+    let mut add = |raw: &[u8], icon_path: String, entry: &Value| {
+        let Ok(item_val) = serde_json::from_slice::<Value>(raw) else {
+            return;
+        };
+        let mut rec = parse_item_record(&item_val, icon_path, entry);
+        if rec.id.is_empty() || !seen_ids.insert(rec.id.clone()) {
+            return;
+        }
+        if let Some(levels) = files.variants.get(&rec.id) {
+            apply_variants(&mut rec, levels);
+        }
+        items.push(rec);
+    };
 
     for entry in &listing {
-        let data_path = entry
-            .get("data")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        let icon_path = entry
-            .get("icon")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-
-        if let Some(raw_bytes) = item_files.get(data_path) {
-            if let Ok(item_val) = serde_json::from_slice::<Value>(raw_bytes) {
-                let mut rec = parse_item_record(&item_val, icon_path, entry);
-                if let Some(var_map) = variants.get(&rec.id) {
-                    apply_variants(&mut rec, var_map);
-                }
-                if !rec.id.is_empty() && !seen_ids.contains_key(&rec.id) {
-                    seen_ids.insert(rec.id.clone(), items.len());
-                    items.push(rec);
-                }
-            }
+        let text = |field: &str| entry.get(field).and_then(|v| v.as_str()).unwrap_or_default();
+        if let Some(raw) = files.items.get(text("data")) {
+            add(raw, text("icon").to_string(), entry);
         }
     }
 
-    // Also include any item JSON present under ru/items/ that wasn't in listing.json
-    // (for example, barter/hideout prerequisite materials or quest items).
-    let mut extra_paths: Vec<&String> = item_files.keys().collect();
+    // Some files are missing from listing.json, for example materials that recipes ask for.
+    let mut extra_paths: Vec<&String> = files.items.keys().collect();
     extra_paths.sort();
     for data_path in extra_paths {
-        if let Some(raw_bytes) = item_files.get(data_path) {
-            if let Ok(item_val) = serde_json::from_slice::<Value>(raw_bytes) {
-                let id = item_val
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
-                if id.is_empty() || seen_ids.contains_key(id) {
-                    continue;
-                }
-                let icon_path = data_path
-                    .replacen("/items/", "/icons/", 1)
-                    .replacen(".json", ".png", 1);
-                let mut rec = parse_item_record(&item_val, icon_path, &Value::Null);
-                if let Some(var_map) = variants.get(&rec.id) {
-                    apply_variants(&mut rec, var_map);
-                }
-                seen_ids.insert(rec.id.clone(), items.len());
-                items.push(rec);
-            }
-        }
+        let icon_path = data_path
+            .replacen("/items/", "/icons/", 1)
+            .replacen(".json", ".png", 1);
+        add(&files.items[data_path], icon_path, &Value::Null);
     }
 
-    // Sort items deterministically by rank priority then Russian name then ID
-    items.sort_by(|a, b| a.name_ru.cmp(&b.name_ru).then_with(|| a.id.cmp(&b.id)));
+    // Deterministic order: Russian name, then ID
+    items.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
 
-    let barter_settlements = if let Some(raw) = barter_bytes {
-        parse_barter_settlements(&raw)?
-    } else {
-        Vec::new()
+    let barter_settlements = match files.barter {
+        Some(raw) => parse_barter_settlements(&raw)?,
+        None => Vec::new(),
+    };
+    let (hideout_perks, hideout_recipes) = match files.hideout {
+        Some(raw) => parse_hideout(&raw)?,
+        None => (Vec::new(), Vec::new()),
+    };
+    let profile_stats = match files.stats {
+        Some(raw) => parse_profile_stats(&raw)?,
+        None => Vec::new(),
     };
 
-    let (hideout_perks, hideout_recipes) = if let Some(raw) = hideout_bytes {
-        parse_hideout(&raw)?
-    } else {
-        (Vec::new(), Vec::new())
-    };
-
-    let profile_stats = if let Some(raw) = stats_bytes {
-        parse_profile_stats(&raw)?
-    } else {
-        Vec::new()
-    };
+    let used: HashSet<&str> = barter_settlements
+        .iter()
+        .flat_map(|s| &s.recipes)
+        .flat_map(|r| &r.offers)
+        .flat_map(|o| &o.required_items)
+        .chain(hideout_recipes.iter().flat_map(|r| &r.ingredients))
+        .map(|x| x.item_id.as_str())
+        .collect();
+    for item in &mut items {
+        crate::catalog::refine_group(item, used.contains(item.id.as_str()));
+    }
 
     let built_at_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-
-    let weapon_count = items.iter().filter(|i| i.weapon.is_some()).count();
-    let armor_count = items.iter().filter(|i| i.armor.is_some()).count();
-    let artefact_count = items.iter().filter(|i| i.artefact.is_some()).count();
-    let container_count = items.iter().filter(|i| i.container.is_some()).count();
-    let attachment_count = items.iter().filter(|i| i.attachment.is_some()).count();
-    let bullet_count = items.iter().filter(|i| i.bullet.is_some()).count();
-    let barter_recipe_count = barter_settlements.iter().map(|s| s.recipes.len()).sum();
+    let count = |has: fn(&ItemRecord) -> bool| items.iter().filter(|i| has(i)).count();
 
     let meta = DbMeta {
         schema_version: DB_SCHEMA_VERSION,
+        realm,
         source_repo: format!("{EXBO_REPO_OWNER}/{EXBO_REPO_NAME}"),
         commit_sha,
         built_at_unix,
         item_count: items.len(),
-        weapon_count,
-        armor_count,
-        artefact_count,
-        container_count,
-        attachment_count,
-        bullet_count,
+        weapon_count: count(|i| i.weapon.is_some()),
+        armor_count: count(|i| i.armor.is_some()),
+        artefact_count: count(ItemRecord::is_artefact),
+        container_count: count(|i| i.container.is_some()),
+        attachment_count: count(|i| i.attachment.is_some()),
+        bullet_count: count(|i| i.bullet.is_some()),
         barter_settlement_count: barter_settlements.len(),
-        barter_recipe_count,
+        barter_recipe_count: barter_settlements.iter().map(|s| s.recipes.len()).sum(),
         hideout_recipe_count: hideout_recipes.len(),
     };
 
@@ -300,67 +293,90 @@ fn extract_translation(val: &Value) -> (String, String, String) {
     }
 }
 
-fn formatted_ru(el: &Value) -> String {
-    el.get("formatted")
-        .and_then(|f| f.get("value"))
-        .and_then(|v| v.get("ru").or_else(|| v.get("en")))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string()
+/// Ready text of a stat in Russian and English.
+fn formatted(el: &Value) -> (String, String) {
+    let text = |lang: &str| {
+        el.get("formatted")
+            .and_then(|f| f.get("value"))
+            .and_then(|v| v.get(lang))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let (ru, en) = (text("ru"), text("en"));
+    match (ru.is_empty(), en.is_empty()) {
+        (true, false) => (en.clone(), en),
+        (false, true) => (ru.clone(), ru),
+        _ => (ru, en),
+    }
 }
 
-fn rank_label_ru(rank: &str) -> String {
-    match rank {
-        "RANK_NEWBIE" => "Новичок",
-        "RANK_STALKER" => "Сталкер",
-        "RANK_VETERAN" => "Ветеран",
-        "RANK_MASTER" => "Мастер",
-        "RANK_LEGEND" => "Легенда",
-        "QUEST_ITEM" => "Квестовый",
-        _ => "Обычный",
+fn tone(el: &Value) -> Tone {
+    match el
+        .get("formatted")
+        .and_then(|f| f.get("valueColor"))
+        .and_then(|v| v.as_str())
+    {
+        Some("53C353") => Tone::Good,
+        Some("C15252") => Tone::Bad,
+        _ => Tone::Neutral,
     }
-    .to_string()
 }
 
 fn extract_variant_stats(val: &Value) -> RawVariant {
     let mut rv = RawVariant::default();
-    let Some(blocks) = val.get("infoBlocks").and_then(|v| v.as_array()) else {
-        return rv;
-    };
+    let blocks = val.get("infoBlocks").and_then(|v| v.as_array());
+    collect_variant_blocks(blocks.map(Vec::as_slice).unwrap_or_default(), &mut rv);
+    rv.armor_bullet_resistance = rv
+        .values
+        .get("stalker.artefact_properties.factor.bullet_dmg_factor")
+        .map(|v| v.0);
+    rv
+}
+
+fn collect_variant_blocks(blocks: &[Value], rv: &mut RawVariant) {
+    let number = |v: &Value, field: &str| v.get(field).and_then(|x| x.as_f64()).map(|x| x as f32);
     for block in blocks {
-        let btype = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        if btype == "damage" {
-            rv.weapon_start_damage = block
-                .get("startDamage")
-                .and_then(|v| v.as_f64())
-                .map(|v| v as f32);
-            rv.weapon_end_damage = block
-                .get("endDamage")
-                .and_then(|v| v.as_f64())
-                .map(|v| v as f32);
-        } else if btype == "list" {
-            if let Some(els) = block.get("elements").and_then(|v| v.as_array()) {
-                for el in els {
-                    if el.get("type").and_then(|v| v.as_str()) == Some("numeric") {
-                        let key = el
-                            .get("name")
-                            .and_then(|n| n.get("key"))
-                            .and_then(|k| k.as_str())
-                            .unwrap_or("");
-                        // CRITICAL: Take FIRST occurrence (total bullet resistance in block 4),
-                        // NOT the second gold upgrade-delta occurrence in block 5!
-                        if key == "stalker.artefact_properties.factor.bullet_dmg_factor"
-                            && rv.armor_bullet_resistance.is_none()
-                        {
-                            rv.armor_bullet_resistance =
-                                el.get("value").and_then(|v| v.as_f64()).map(|v| v as f32);
-                        }
+        match block.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+            "damage" => {
+                rv.weapon_start_damage = number(block, "startDamage");
+                rv.weapon_end_damage = number(block, "endDamage");
+            }
+            "grouped" => {
+                let inner = detailed_blocks(block);
+                collect_variant_blocks(inner, rv);
+            }
+            "list" => {
+                let elements = block.get("elements").and_then(|v| v.as_array());
+                for el in elements.into_iter().flatten() {
+                    let key = el
+                        .get("name")
+                        .and_then(|n| n.get("key"))
+                        .and_then(|k| k.as_str())
+                        .unwrap_or("");
+                    let value = match el.get("type").and_then(|v| v.as_str()) {
+                        Some("numeric") => number(el, "value").map(|v| (v, v)),
+                        Some("range") => number(el, "min").zip(number(el, "max")),
+                        _ => None,
+                    };
+                    if let (false, Some(value)) = (key.is_empty(), value) {
+                        rv.values.entry(key.to_string()).or_insert(value);
                     }
                 }
             }
+            _ => {}
         }
     }
-    rv
+}
+
+/// The detailed list repeats every compact stat and adds falloff and multipliers.
+fn detailed_blocks(block: &Value) -> &[Value] {
+    ["detailed", "compact"]
+        .iter()
+        .filter_map(|field| block.get(*field).and_then(|v| v.as_array()))
+        .find(|a| !a.is_empty())
+        .map(Vec::as_slice)
+        .unwrap_or_default()
 }
 
 fn apply_variants(rec: &mut ItemRecord, var_map: &HashMap<u8, RawVariant>) {
@@ -388,6 +404,31 @@ fn apply_variants(rec: &mut ItemRecord, var_map: &HashMap<u8, RawVariant>) {
             }
         }
     }
+
+    let base = rec
+        .numeric_stats
+        .iter()
+        .map(|s| (&s.key, s.value, s.value))
+        .chain(rec.range_stats.iter().map(|s| (&s.key, s.min, s.max)));
+    let mut level_stats = Vec::new();
+    for (key, min, max) in base {
+        let mut stat = LevelStat {
+            key: key.clone(),
+            min: [min; 16],
+            max: [max; 16],
+        };
+        for lvl in 1..=15usize {
+            let value = var_map.get(&(lvl as u8)).and_then(|rv| rv.values.get(key));
+            let (lo, hi) = value.copied().unwrap_or((stat.min[lvl - 1], stat.max[lvl - 1]));
+            stat.min[lvl] = lo;
+            stat.max[lvl] = hi;
+        }
+        let changed = |v: &[f32; 16]| v.iter().any(|x| (x - v[0]).abs() > 1e-4);
+        if changed(&stat.min) || changed(&stat.max) {
+            level_stats.push(stat);
+        }
+    }
+    rec.level_stats = level_stats;
 }
 
 fn parse_item_record(val: &Value, icon_path: String, listing_entry: &Value) -> ItemRecord {
@@ -403,7 +444,7 @@ fn parse_item_record(val: &Value, icon_path: String, listing_entry: &Value) -> I
         .to_string();
     let top_category = category.split('/').next().unwrap_or("other").to_string();
 
-    let (name_key, name_ru, name_en) = val
+    let (name_key, name, name_alt) = val
         .get("name")
         .or_else(|| listing_entry.get("name"))
         .map(extract_translation)
@@ -415,7 +456,6 @@ fn parse_item_record(val: &Value, icon_path: String, listing_entry: &Value) -> I
         .and_then(|v| v.as_str())
         .unwrap_or("DEFAULT")
         .to_string();
-    let rank_ru = rank_label_ru(&rank);
 
     let status = val
         .get("status")
@@ -427,15 +467,14 @@ fn parse_item_record(val: &Value, icon_path: String, listing_entry: &Value) -> I
 
     let mut weight = 0.0f32;
     let mut base_price = 0.0f32;
-    let mut description_ru = String::new();
-    let mut description_en = String::new();
+    let mut description = String::new();
+    let mut description_alt = String::new();
     let mut key_values = Vec::new();
     let mut numeric_stats = Vec::new();
     let mut range_stats = Vec::new();
 
     let is_weapon = top_category == "weapon";
     let is_armor = top_category == "armor";
-    let is_artefact = top_category == "artefact";
     let is_container = top_category == "containers" || top_category == "backpacks";
     let is_attachment = top_category == "attachment";
     let is_bullet = top_category == "bullet";
@@ -447,11 +486,6 @@ fn parse_item_record(val: &Value, icon_path: String, listing_entry: &Value) -> I
     };
     let mut armor = if is_armor {
         Some(ArmorData::default())
-    } else {
-        None
-    };
-    let mut artefact = if is_artefact {
-        Some(ArtefactData::default())
     } else {
         None
     };
@@ -487,7 +521,7 @@ fn parse_item_record(val: &Value, icon_path: String, listing_entry: &Value) -> I
     let mut plate: Option<ArmorPlateData> = None;
 
     let mut seen_numeric_keys: HashMap<String, bool> = HashMap::new();
-    let mut free_texts_ru: Vec<(String, String)> = Vec::new();
+    let mut free_texts: Vec<(String, String)> = Vec::new();
 
     if let Some(blocks) = val.get("infoBlocks").and_then(|v| v.as_array()) {
         for block in blocks {
@@ -499,10 +533,9 @@ fn parse_item_record(val: &Value, icon_path: String, listing_entry: &Value) -> I
                 &mut numeric_stats,
                 &mut range_stats,
                 &mut seen_numeric_keys,
-                &mut free_texts_ru,
+                &mut free_texts,
                 &mut weapon,
                 &mut armor,
-                &mut artefact,
                 &mut container,
                 &mut attachment,
                 &mut bullet,
@@ -511,32 +544,12 @@ fn parse_item_record(val: &Value, icon_path: String, listing_entry: &Value) -> I
         }
     }
 
-    // Assign description from the longest free text block (ignoring short container tags)
-    if let Some((ru, en)) = free_texts_ru.iter().max_by_key(|(ru, _)| ru.len()) {
-        description_ru = ru.clone();
-        if description_ru.is_empty() {
-            description_en = en.clone();
-        }
-    }
-    if let Some(ref mut c) = container {
-        if let Some((ru, _)) = free_texts_ru.first() {
-            if ru.len() < 80 {
-                c.size_class_ru = ru.clone();
-            }
-        }
+    // The description is the longest text block; short ones are tags such as the container size
+    if let Some((ru, en)) = free_texts.iter().max_by_key(|(ru, _)| ru.len()) {
+        description = ru.clone();
+        description_alt = en.clone();
     }
     if let Some(ref mut a) = armor {
-        let short_texts: Vec<&String> = free_texts_ru
-            .iter()
-            .filter(|(ru, _)| ru.len() < 80)
-            .map(|(ru, _)| ru)
-            .collect();
-        if let Some(t0) = short_texts.first() {
-            a.compatible_containers_ru = (*t0).clone();
-        }
-        if let Some(t1) = short_texts.get(1) {
-            a.compatible_backpacks_ru = (*t1).clone();
-        }
         for lvl in 0..16 {
             a.upgrade_bullet_resistance[lvl] = a.bullet_resistance;
         }
@@ -551,32 +564,61 @@ fn parse_item_record(val: &Value, icon_path: String, listing_entry: &Value) -> I
         }
     }
 
+    let marks = val.get("infoBlocks").map(Value::to_string).unwrap_or_default();
+    let class = class_key(val).rsplit('.').next().unwrap_or_default().to_string();
+    let group = crate::catalog::group_of(&crate::catalog::ItemTraits {
+        category: &category,
+        class: &class,
+        name_ru: &name,
+        is_pouch: bullet.as_ref().is_some_and(|b| b.is_pouch),
+        is_plate: plate.is_some(),
+        is_furniture: marks.contains("\"core.tooltip.hideout_furniture\""),
+        has_energy: marks.contains("\"core.tooltip.energy\""),
+    });
+
     ItemRecord {
         id,
         category,
         top_category,
         name_key,
-        name_ru,
-        name_en,
+        name,
+        name_alt,
         rank,
-        rank_ru,
         status,
         icon_path,
         weight,
         base_price,
-        description_ru,
-        description_en,
+        description,
+        description_alt,
+        group,
         key_values,
         numeric_stats,
         range_stats,
+        level_stats: Vec::new(),
         weapon,
         armor,
-        artefact,
         container,
         attachment,
         bullet,
         plate,
     }
+}
+
+/// Translation key of the "Class" line, for example `core.handbook.category.pistol`.
+fn class_key(val: &Value) -> String {
+    let blocks = val.get("infoBlocks").and_then(|v| v.as_array());
+    blocks
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b.get("elements")?.as_array())
+        .flatten()
+        .filter(|el| {
+            let key = el.get("key").and_then(|k| k.get("key"));
+            key.and_then(|k| k.as_str()) == Some("core.tooltip.info.category")
+        })
+        .find_map(|el| el.get("value")?.get("key")?.as_str())
+        .unwrap_or_default()
+        .to_string()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -588,10 +630,9 @@ fn parse_info_block(
     numeric_stats: &mut Vec<NumericStat>,
     range_stats: &mut Vec<RangeStat>,
     seen_numeric_keys: &mut HashMap<String, bool>,
-    free_texts_ru: &mut Vec<(String, String)>,
+    free_texts: &mut Vec<(String, String)>,
     weapon: &mut Option<WeaponData>,
     armor: &mut Option<ArmorData>,
-    artefact: &mut Option<ArtefactData>,
     container: &mut Option<ContainerData>,
     attachment: &mut Option<AttachmentData>,
     bullet: &mut Option<BulletData>,
@@ -600,32 +641,23 @@ fn parse_info_block(
     let btype = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match btype {
         "grouped" => {
-            // Prefer detailed list (contains every compact stat plus falloff/multipliers)
-            let sub_blocks = block
-                .get("detailed")
-                .and_then(|v| v.as_array())
-                .filter(|a| !a.is_empty())
-                .or_else(|| block.get("compact").and_then(|v| v.as_array()));
-            if let Some(arr) = sub_blocks {
-                for sub in arr {
-                    parse_info_block(
-                        sub,
-                        weight,
-                        base_price,
-                        key_values,
-                        numeric_stats,
-                        range_stats,
-                        seen_numeric_keys,
-                        free_texts_ru,
-                        weapon,
-                        armor,
-                        artefact,
-                        container,
-                        attachment,
-                        bullet,
-                        plate,
-                    );
-                }
+            for sub in detailed_blocks(block) {
+                parse_info_block(
+                    sub,
+                    weight,
+                    base_price,
+                    key_values,
+                    numeric_stats,
+                    range_stats,
+                    seen_numeric_keys,
+                    free_texts,
+                    weapon,
+                    armor,
+                    container,
+                    attachment,
+                    bullet,
+                    plate,
+                );
             }
         }
         "damage" => {
@@ -652,12 +684,12 @@ fn parse_info_block(
                 let (_, ru, en) = extract_translation(txt);
                 let trimmed = ru.trim();
                 if !trimmed.is_empty() {
-                    free_texts_ru.push((trimmed.to_string(), en.trim().to_string()));
+                    free_texts.push((trimmed.to_string(), en.trim().to_string()));
                 }
             }
         }
         "list" => {
-            let block_title_ru = block
+            let block_title = block
                 .get("title")
                 .map(extract_translation)
                 .map(|(_, ru, _)| ru)
@@ -669,43 +701,20 @@ fn parse_info_block(
                 let etype = el.get("type").and_then(|v| v.as_str()).unwrap_or("");
                 match etype {
                     "key-value" => {
-                        let (k_key, k_ru, _) =
+                        let (k_key, k, k_alt) =
                             el.get("key").map(extract_translation).unwrap_or_default();
-                        let (v_key, v_ru, _) =
+                        let (v_key, v, v_alt) =
                             el.get("value").map(extract_translation).unwrap_or_default();
 
                         if let Some(ref mut w) = weapon {
                             match k_key.as_str() {
-                                "weapon.tooltip.weapon.info.weapon_type" => {
-                                    w.weapon_type = v_ru.clone();
-                                }
                                 "weapon.tooltip.weapon.info.ammo_type" => {
                                     w.ammo_type_key = v_key.clone();
-                                    w.ammo_type_ru = v_ru.clone();
                                 }
                                 "weapon.tooltip.weapon.info.silencer" => {
                                     w.silenced = v_key.ends_with(".yes");
                                 }
                                 _ => {}
-                            }
-                        }
-                        if let Some(ref mut a) = armor {
-                            if k_key == "stalker.tooltip.armor_artefact.stat_name.hitbox_size" {
-                                a.hitbox_size = v_ru.clone();
-                            }
-                        }
-                        if let Some(ref mut art) = artefact {
-                            match k_key.as_str() {
-                                "core.tooltip.info.category" => art.artefact_class_ru = v_ru.clone(),
-                                "stalker.tooltip.artefact.info.freshness" => {
-                                    art.freshness = v_ru.clone()
-                                }
-                                _ => {}
-                            }
-                        }
-                        if let Some(ref mut att) = attachment {
-                            if k_key == "core.tooltip.info.category" {
-                                att.slot_name_ru = v_ru.clone();
                             }
                         }
                         if let Some(ref mut b) = bullet {
@@ -720,17 +729,28 @@ fn parse_info_block(
                         ) {
                             key_values.push(KeyValueStat {
                                 key: k_key,
-                                name_ru: k_ru,
+                                name: k,
+                                name_alt: k_alt,
                                 value_key: v_key,
-                                value_ru: v_ru,
+                                value: v,
+                                value_alt: v_alt,
                             });
                         }
                     }
                     "numeric" => {
-                        let (n_key, n_ru, _) =
+                        let (n_key, name, name_alt) =
                             el.get("name").map(extract_translation).unwrap_or_default();
                         let val_f = el.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                        let fmt = formatted_ru(el);
+                        let (text, text_alt) = formatted(el);
+                        let stat = NumericStat {
+                            key: n_key.clone(),
+                            name,
+                            name_alt,
+                            value: val_f,
+                            formatted: text,
+                            formatted_alt: text_alt,
+                            tone: tone(el),
+                        };
 
                         if n_key == "core.tooltip.info.weight" {
                             *weight = val_f;
@@ -750,10 +770,10 @@ fn parse_info_block(
                             }
                         }
                         if let Some(ref mut c) = container {
-                            apply_container_numeric(c, &n_key, &n_ru, val_f, &fmt);
+                            apply_container_numeric(c, &stat);
                         }
                         if let Some(ref mut att) = attachment {
-                            apply_attachment_numeric(att, &n_key, &n_ru, val_f, &fmt);
+                            apply_attachment_numeric(att, &stat);
                         }
                         if let Some(ref mut b) = bullet {
                             apply_bullet_numeric(b, &n_key, val_f);
@@ -782,38 +802,31 @@ fn parse_info_block(
                                     | "stalker.tooltip.artefact.info.max_durability"
                             )
                         {
-                            numeric_stats.push(NumericStat {
-                                key: n_key,
-                                name_ru: n_ru,
-                                value: val_f,
-                                formatted_ru: fmt,
-                            });
+                            numeric_stats.push(stat);
                         }
                     }
                     "range" => {
-                        let (n_key, n_ru, _) =
+                        let (n_key, name, name_alt) =
                             el.get("name").map(extract_translation).unwrap_or_default();
                         let min_v = el.get("min").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
                         let max_v = el.get("max").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                        let fmt = formatted_ru(el);
-
                         if let Some(ref mut w) = weapon {
                             if n_key == "weapon.tooltip.weapon.info.horizontal_recoil" {
                                 w.horizontal_recoil_min = min_v;
                                 w.horizontal_recoil_max = max_v;
                             }
                         }
-                        let rs = RangeStat {
+                        let (text, text_alt) = formatted(el);
+                        range_stats.push(RangeStat {
                             key: n_key,
-                            name_ru: n_ru,
+                            name,
+                            name_alt,
                             min: min_v,
                             max: max_v,
-                            formatted_ru: fmt,
-                        };
-                        if let Some(ref mut art) = artefact {
-                            art.stats.push(rs.clone());
-                        }
-                        range_stats.push(rs);
+                            formatted: text,
+                            formatted_alt: text_alt,
+                            tone: tone(el),
+                        });
                     }
                     "threshold" => {
                         let (n_key, _, _) =
@@ -841,34 +854,32 @@ fn parse_info_block(
                         }
                     }
                     "item" => {
-                        let (i_key, i_ru, _) =
+                        let (i_key, i, _) =
                             el.get("name").map(extract_translation).unwrap_or_default();
                         if let Some(ref mut att) = attachment {
                             // "Подходит для" compatibility list
-                            if block_title_ru.is_empty()
-                                || block_title_ru.contains("Подходит")
-                                || block_title_ru.contains("Совместим")
+                            if block_title.is_empty()
+                                || block_title.contains("Подходит")
+                                || block_title.contains("Совместим")
                             {
                                 if !i_key.is_empty() {
                                     att.compatible_weapon_keys.push(i_key);
-                                } else if !i_ru.is_empty() {
-                                    att.compatible_weapon_names_ru.push(i_ru);
+                                } else if !i.is_empty() {
+                                    att.compatible_weapon_names.push(i);
                                 }
                             }
                         }
                         if let Some(ref mut b) = bullet {
-                            if block_title_ru.is_empty() {
+                            if block_title.is_empty() {
                                 b.is_pouch = true;
                             }
                         }
                     }
                     "text" => {
                         if let Some(txt) = el.get("text") {
-                            let (t_key, t_ru, _) = extract_translation(txt);
+                            let (t_key, _, _) = extract_translation(txt);
                             if let Some(ref mut b) = bullet {
-                                if t_key.starts_with("weapon.tooltip.bullet.bullet_type.") {
-                                    b.bullet_type_ru = t_ru;
-                                } else if t_key == "item.info.command_item.content" {
+                                if t_key == "item.info.command_item.content" {
                                     b.is_pouch = true;
                                 }
                             }
@@ -953,40 +964,31 @@ fn apply_armor_numeric(a: &mut ArmorData, key: &str, v: f32) {
     }
 }
 
-fn apply_container_numeric(c: &mut ContainerData, key: &str, name_ru: &str, v: f32, fmt: &str) {
-    match key {
+fn apply_container_numeric(c: &mut ContainerData, stat: &NumericStat) {
+    let v = stat.value;
+    match stat.key.as_str() {
         "stalker.tooltip.backpack.stat_name.inner_protection" => c.inner_protection = v,
         "stalker.tooltip.backpack.stat_name.effectiveness" => c.effectiveness = v,
         "stalker.tooltip.backpack.info.size" => c.slots = v.round().clamp(0.0, 20.0) as u8,
         k if k.starts_with("stalker.artefact_properties.factor.") => {
-            c.passive_stats.push(NumericStat {
-                key: k.to_string(),
-                name_ru: name_ru.to_string(),
-                value: v,
-                formatted_ru: fmt.to_string(),
-            });
+            c.passive_stats.push(stat.clone());
         }
         _ => {}
     }
 }
 
-fn apply_attachment_numeric(att: &mut AttachmentData, key: &str, name_ru: &str, v: f32, fmt: &str) {
-    match key {
+fn apply_attachment_numeric(att: &mut AttachmentData, stat: &NumericStat) {
+    match stat.key.as_str() {
         "weapon.tooltip.weapon.info.clip_size" | "weapon.tooltip.magazine.info.clip_size" => {
-            att.clip_size_override = Some(v.round().max(1.0) as u32);
+            att.clip_size_override = Some(stat.value.round().max(1.0) as u32);
         }
         "weapon.tooltip.magazine.info.reload_time" => {
-            att.reload_time_override = Some(v);
+            att.reload_time_override = Some(stat.value);
         }
         k if k.starts_with("weapon.stat_factor.")
             || k == "stalker.artefact_properties.factor.speed_modifier" =>
         {
-            att.modifiers.push(NumericStat {
-                key: k.to_string(),
-                name_ru: name_ru.to_string(),
-                value: v,
-                formatted_ru: fmt.to_string(),
-            });
+            att.modifiers.push(stat.clone());
         }
         _ => {}
     }
@@ -1016,7 +1018,7 @@ fn parse_barter_settlements(raw: &[u8]) -> Result<Vec<BarterSettlement>> {
     let arr: Vec<Value> = serde_json::from_slice(raw)?;
     let mut out = Vec::with_capacity(arr.len());
     for (idx, s) in arr.iter().enumerate() {
-        let (key, title_ru, title_en) = s
+        let (key, title, title_alt) = s
             .get("settlementTitle")
             .map(extract_translation)
             .unwrap_or_default();
@@ -1078,8 +1080,8 @@ fn parse_barter_settlements(raw: &[u8]) -> Result<Vec<BarterSettlement>> {
         out.push(BarterSettlement {
             id: format!("settlement_{idx}"),
             key,
-            title_ru,
-            title_en,
+            title,
+            title_alt,
             recipes,
         });
     }
@@ -1096,15 +1098,15 @@ fn parse_hideout(raw: &[u8]) -> Result<(Vec<HideoutPerk>, Vec<HideoutRecipe>)> {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
-            let (_, name_ru, name_en) = p.get("name").map(extract_translation).unwrap_or_default();
-            let (_, desc_ru, desc_en) = p.get("desc").map(extract_translation).unwrap_or_default();
+            let (_, name, name_alt) = p.get("name").map(extract_translation).unwrap_or_default();
+            let (_, desc, desc_alt) = p.get("desc").map(extract_translation).unwrap_or_default();
             if !id.is_empty() {
                 perks.push(HideoutPerk {
                     id,
-                    name_ru,
-                    name_en,
-                    desc_ru,
-                    desc_en,
+                    name,
+                    name_alt,
+                    desc,
+                    desc_alt,
                 });
             }
         }
@@ -1118,11 +1120,11 @@ fn parse_hideout(raw: &[u8]) -> Result<(Vec<HideoutPerk>, Vec<HideoutRecipe>)> {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
-            let (_, category_ru, category_en) = r
+            let (_, category, category_alt) = r
                 .get("category")
                 .map(extract_translation)
                 .unwrap_or_default();
-            let (_, subcategory_ru, subcategory_en) = r
+            let (_, subcategory, subcategory_alt) = r
                 .get("subcategory")
                 .map(extract_translation)
                 .unwrap_or_default();
@@ -1167,10 +1169,10 @@ fn parse_hideout(raw: &[u8]) -> Result<(Vec<HideoutPerk>, Vec<HideoutRecipe>)> {
 
             recipes.push(HideoutRecipe {
                 bench,
-                category_ru,
-                category_en,
-                subcategory_ru,
-                subcategory_en,
+                category,
+                category_alt,
+                subcategory,
+                subcategory_alt,
                 result,
                 ingredients,
                 energy,
@@ -1202,14 +1204,14 @@ fn parse_profile_stats(raw: &[u8]) -> Result<Vec<ProfileStatDef>> {
             .and_then(|v| v.as_str())
             .unwrap_or_default()
             .to_string();
-        let (_, name_ru, name_en) = s.get("name").map(extract_translation).unwrap_or_default();
+        let (_, name, name_alt) = s.get("name").map(extract_translation).unwrap_or_default();
         if !id.is_empty() {
             out.push(ProfileStatDef {
                 id,
                 category,
                 stat_type,
-                name_ru,
-                name_en,
+                name,
+                name_alt,
             });
         }
     }

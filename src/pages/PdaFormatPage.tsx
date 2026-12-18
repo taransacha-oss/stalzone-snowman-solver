@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Copy, Plus, Trash2 } from 'lucide-react';
+import { Copy, Plus, X } from 'lucide-react';
+import { attempt, toast } from '../components/ui';
+import { t } from '../lib/i18n';
 import { api } from '../lib/ipc';
 
 interface Segment {
@@ -9,149 +11,97 @@ interface Segment {
 }
 
 const PALETTE = [
-  { hex: '#e6ecf5', name: 'Белый' },
-  { hex: '#d99a2b', name: 'Легендарный' },
-  { hex: '#b07ce8', name: 'Мастер' },
-  { hex: '#5496d6', name: 'Ветеран' },
-  { hex: '#3ca374', name: 'Сталкер' },
-  { hex: '#c84b4b', name: 'Тревога' },
-  { hex: '#8592a6', name: 'Серый' },
+  { hex: '#e6ecf5', name: t('Белый') },
+  { hex: '#d99a2b', name: t('Золотой') },
+  { hex: '#b07ce8', name: t('Фиолетовый') },
+  { hex: '#5496d6', name: t('Синий') },
+  { hex: '#3ca374', name: t('Зелёный') },
+  { hex: '#c84b4b', name: t('Красный') },
+  { hex: '#8592a6', name: t('Серый') },
 ];
 
 export function PdaFormatPage() {
   const [segments, setSegments] = useState<Segment[]>([
-    { id: '1', text: '[СЕВЕР] ', color: '#d99a2b' },
-    { id: '2', text: 'Набор в клан · КВ по расписанию · ', color: '#e6ecf5' },
-    { id: '3', text: 'Писать в ЛС КПК', color: '#3ca374' },
+    { id: '1', text: t('[СЕВЕР] '), color: '#d99a2b' },
+    { id: '2', text: t('Набор в клан, КВ по расписанию. '), color: '#e6ecf5' },
+    { id: '3', text: t('Пиши в ЛС'), color: '#3ca374' },
   ]);
-  const [rawTagged, setRawTagged] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [tagged, setTagged] = useState('');
 
   useEffect(() => {
-    api
-      .formatPdaText(segments.map((s) => ({ text: s.text, color: s.color })))
-      .then((res) => setRawTagged(res.raw_tagged));
+    let cancelled = false;
+    attempt(() => api.formatPdaText(segments.map(({ text, color }) => ({ text, color })))).then(
+      (r) => !cancelled && r && setTagged(r.raw_tagged),
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [segments]);
 
-  const addSegment = (color = '#e6ecf5') => {
-    setSegments((prev) => [...prev, { id: String(Date.now()), text: 'Новый фрагмент ', color }]);
-  };
+  const patch = (id: string, next: Partial<Segment>) =>
+    setSegments((prev) => prev.map((s) => (s.id === id ? { ...s, ...next } : s)));
 
   return (
     <div className="split-main-side">
-      <div className="pda-panel stack">
-        <div className="pda-panel-header" style={{ marginBottom: 4 }}>
-          <span className="pda-panel-title">Конструктор цветных фрагментов КПК</span>
-          <button className="pda-btn sm accent" onClick={() => addSegment()}>
-            <Plus size={13} strokeWidth={1.7} />
-            Добавить блок
-          </button>
-        </div>
-
-        <div className="row" style={{ gap: 6 }}>
-          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>Быстрая палитра:</span>
+      <div className="pda-panel stack tight">
+        {segments.map((seg) => (
+          <div key={seg.id} className="row nowrap">
+            <input
+              type="color"
+              aria-label={t('Свой цвет')}
+              value={seg.color}
+              onChange={(e) => patch(seg.id, { color: e.target.value })}
+              style={{ width: 38, height: 38, flexShrink: 0, border: 'none', background: 'none', cursor: 'pointer' }}
+            />
+            <input
+              className="pda-input grow"
+              aria-label={t('Текст')}
+              style={{ color: seg.color }}
+              value={seg.text}
+              onChange={(e) => patch(seg.id, { text: e.target.value })}
+            />
+            <button
+              className="pda-btn ghost icon-only"
+              title={t('Убрать')}
+              disabled={segments.length <= 1}
+              onClick={() => setSegments((prev) => prev.filter((s) => s.id !== seg.id))}
+            >
+              <X size={17} />
+            </button>
+          </div>
+        ))}
+        <div className="row" style={{ marginTop: 6 }}>
+          <Plus size={17} color="var(--text-dim)" />
           {PALETTE.map((c) => (
             <button
               key={c.hex}
-              className="pda-btn sm"
-              onClick={() => addSegment(c.hex)}
-              title={`Добавить блок цвета ${c.name}`}
-            >
-              <span
-                style={{
-                  width: 10,
-                  height: 10,
-                  borderRadius: 1,
-                  background: c.hex,
-                  display: 'inline-block',
-                }}
-              />
-              {c.name}
-            </button>
-          ))}
-        </div>
-
-        <div className="stack" style={{ gap: 7 }}>
-          {segments.map((seg) => (
-            <div
-              key={seg.id}
-              className="row"
-              style={{
-                padding: 8,
-                background: 'var(--bg)',
-                border: '1px solid var(--border)',
-                borderRadius: 'var(--radius)',
-              }}
-            >
-              <input
-                type="color"
-                value={seg.color}
-                onChange={(e) =>
-                  setSegments((prev) => prev.map((x) => (x.id === seg.id ? { ...x, color: e.target.value } : x)))
-                }
-                style={{ width: 32, height: 28, border: 'none', background: 'transparent', cursor: 'pointer' }}
-              />
-              <input
-                className="pda-input"
-                style={{ flex: 1 }}
-                value={seg.text}
-                onChange={(e) =>
-                  setSegments((prev) => prev.map((x) => (x.id === seg.id ? { ...x, text: e.target.value } : x)))
-                }
-              />
-              <button
-                className="pda-btn icon-only sm danger"
-                disabled={segments.length <= 1}
-                onClick={() => setSegments((prev) => prev.filter((x) => x.id !== seg.id))}
-              >
-                <Trash2 size={12} strokeWidth={1.6} />
-              </button>
-            </div>
+              title={t('Добавить: {0}', c.name.toLowerCase())}
+              aria-label={t('Добавить текст, цвет {0}', c.name.toLowerCase())}
+              onClick={() => setSegments((prev) => [...prev, { id: String(Date.now()), text: t('Текст '), color: c.hex }])}
+              style={{ width: 30, height: 30, borderRadius: '50%', border: 'none', background: c.hex }}
+            />
           ))}
         </div>
       </div>
 
-      <div className="stack">
-        <div className="pda-panel stack">
-          <div className="pda-panel-header" style={{ marginBottom: 4 }}>
-            <span className="pda-panel-title">Предпросмотр в КПК STALZONE</span>
-          </div>
-          <div
-            style={{
-              padding: '14px 16px',
-              background: '#090c10',
-              border: '1px solid var(--border)',
-              borderRadius: 'var(--radius)',
-              fontSize: 13.5,
-              lineHeight: 1.55,
-              minHeight: 84,
-            }}
-          >
-            {segments.map((s) => (
-              <span key={s.id} style={{ color: s.color }}>
-                {s.text}
-              </span>
-            ))}
-          </div>
+      <div className="pda-panel stack">
+        <div className="selectable" style={{ minHeight: 110, fontSize: 16, lineHeight: 1.6, overflowWrap: 'anywhere' }}>
+          {segments.map((s) => (
+            <span key={s.id} style={{ color: s.color }}>
+              {s.text}
+            </span>
+          ))}
         </div>
-
-        <div className="pda-panel stack">
-          <div className="pda-panel-header" style={{ marginBottom: 4 }}>
-            <span className="pda-panel-title">Готовый код с тегами</span>
-            <button
-              className="pda-btn sm primary"
-              onClick={() => {
-                navigator.clipboard?.writeText(rawTagged);
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1400);
-              }}
-            >
-              <Copy size={12} strokeWidth={1.7} />
-              {copied ? 'Скопировано' : 'Копировать'}
-            </button>
-          </div>
-          <textarea className="pda-textarea mono" rows={5} readOnly value={rawTagged} />
-        </div>
+        <button
+          className="pda-btn primary"
+          onClick={async () => {
+            await navigator.clipboard.writeText(tagged);
+            toast(t('Скопировано, вставь в КПК'));
+          }}
+        >
+          <Copy size={16} />
+          {t('Скопировать для КПК')}
+        </button>
       </div>
     </div>
   );

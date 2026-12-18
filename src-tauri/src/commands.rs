@@ -5,25 +5,25 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::os::windows::process::CommandExt;
-use std::time::Instant;
 
+use app_i18n::{tr, trf};
 use serde::{Deserialize, Serialize};
-use snowman_core::{
-    compute_detailed_stats, run_benchmark, PatternAnalyzer,
-};
+use snowman_core::{compute_detailed_stats, PatternAnalyzer};
 use snowman_vision::WindowFinder;
 use stalzone_db::{
     calc_barter_tree as db_calc_barter, calc_build as db_calc_build, calc_modules as db_calc_modules,
     calc_sensitivity as db_calc_sensitivity, calc_ttk as db_calc_ttk, calc_upgrade as db_calc_upgrade,
-    category_label_ru, fetch_auction, fetch_character, get_compatible_attachments as db_compat_att,
-    icon_url, list_barter_targets as db_list_barter, list_hideout_recipes as db_list_hideout,
-    sync_from_github, ArtefactSlotInput, AuctionResponse, BarterTreeInput,
-    BuildInput as DbBuildInput, CharacterResponse, DatabaseStore, HitZone, ItemRecord,
-    SensitivityGame, SensitivityInput, TtkInput as DbTtkInput, UpgradeInput, UpgradeKind,
-    UpgradeTier,
+    catalog, download_databases, fetch_auction, fetch_character,
+    get_compatible_attachments as db_compat_att, group_label, is_tradable, is_upgradable,
+    item_sources, list_barter_targets as db_list_barter, list_hideout_recipes as db_list_hideout,
+    stats_at, write_snapshot, ArtefactSlotInput, AuctionResponse, BarterTreeInput,
+    BuildInput as DbBuildInput, CatalogEntry, CharacterResponse, DatabaseStore, HitZone, ItemAmount,
+    ItemRecord, SensitivityGame, SensitivityInput, Tone, TtkInput as DbTtkInput, UpgradeInput,
+    UpgradeKind, UpgradeTier, MAX_QUALITY_PCT, MIN_QUALITY_PCT,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::asset_cache::icon_url;
 use crate::capture_worker::{UiSnowmanLiveState, UiSolveResult};
 use crate::config::{
     atomic_write_text, save_config as persist_config, strip_utf8_bom, validate_map_url, AppConfig,
@@ -38,7 +38,7 @@ use crate::memory::query_current_process_memory;
 use crate::updater::{
     check_latest_release_default, download_and_verify_update, launch_portable_updater, UpdateInfo,
 };
-use crate::AppState;
+use crate::{load_database, refresh_tray_menu, AppState};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -139,10 +139,22 @@ pub struct UiDetailedStats {
     pub cards_per_hour: f64,
 }
 
+/// What the opened cells gave. Every opened cell is one reward.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiDropStats {
+    pub total: usize,
+    pub yellow: usize,
+    pub green: usize,
+    pub blue: usize,
+    /// Cells of cards that were finished without a colour for each move.
+    pub unknown: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiStatsResponse {
     pub summary: snowman_core::StatsSummary,
     pub detailed: UiDetailedStats,
+    pub drops: UiDropStats,
     pub history: Vec<UiCardRecord>,
 }
 
@@ -169,21 +181,6 @@ pub struct UiPatternAnalysis {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UiBenchmarkResult {
-    pub games: usize,
-    pub solver_mean: f64,
-    pub solver_median: f64,
-    pub solver_p95: f64,
-    pub solver_avg_ms_per_move: f64,
-    pub diamond_mean: f64,
-    pub random_mean: f64,
-    pub solver_histogram: BTreeMap<String, usize>,
-    pub diamond_histogram: BTreeMap<String, usize>,
-    pub random_histogram: BTreeMap<String, usize>,
-    pub elapsed_ms: f64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiDbMeta {
     pub items_count: usize,
     pub barter_settlements: usize,
@@ -192,6 +189,8 @@ pub struct UiDbMeta {
     pub synced_at: String,
     pub load_time_ms: f64,
     pub snapshot_size_kb: u64,
+    /// `ru` or `global`: the part of the EXBO database in use.
+    pub realm: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +198,7 @@ pub struct UiCategoryEntry {
     pub id: String,
     pub label: String,
     pub count: usize,
+    pub groups: Vec<UiCategoryEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,14 +208,42 @@ pub struct UiItemStat {
     pub value: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub numeric: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub min: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub unit: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub group: Option<String>,
+    /// `good`, `bad` or `neutral`, the way the game paints it.
+    pub tone: String,
+    pub changed: bool,
+}
+
+/// An item mentioned by a recipe.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiItemRef {
+    pub item_id: String,
+    pub name: String,
+    pub rank: String,
+    pub icon_url: String,
+    pub amount: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiBarterOffer {
+    pub money: u64,
+    pub trade_coins: u64,
+    pub items: Vec<UiItemRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiBarterSource {
+    pub places: Vec<String>,
+    pub level: u32,
+    pub offers: Vec<UiBarterOffer>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiCraftSource {
+    pub bench: String,
+    pub amount: u32,
+    pub skills: Vec<String>,
+    pub energy: f32,
+    pub items: Vec<UiItemRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,7 +274,16 @@ pub struct UiItemDetail {
     pub primary_metric: Option<String>,
     pub description: String,
     pub stats: Vec<UiItemStat>,
-    pub raw_stats: HashMap<String, f32>,
+    pub upgradable: bool,
+    pub has_quality: bool,
+    /// Can be sold at the auction or handed to another player.
+    pub tradable: bool,
+    /// Found in anomalies with a detector.
+    pub from_anomaly: bool,
+    pub barter: Vec<UiBarterSource>,
+    pub crafts: Vec<UiCraftSource>,
+    pub used_in_barter: Vec<UiItemRef>,
+    pub used_in_crafts: Vec<UiItemRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -374,15 +411,26 @@ pub struct UiAttachmentItem {
     pub slot: String,
     pub rank: String,
     pub icon_url: String,
-    pub modifiers: HashMap<String, f32>,
+    /// Ready to show, for example "Отдача -14%".
+    pub effects: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiModuleStat {
+    pub key: String,
+    pub label: String,
+    pub unit: String,
+    pub base: f32,
+    pub modified: f32,
+    pub delta: f32,
+    pub delta_pct: f32,
+    pub higher_is_better: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiModuleCalcResult {
     pub weapon_name: String,
-    pub base: HashMap<String, f32>,
-    pub modified: HashMap<String, f32>,
-    pub deltas_pct: HashMap<String, f32>,
+    pub stats: Vec<UiModuleStat>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -417,6 +465,7 @@ pub struct UiBarterTreeNode {
 pub struct UiShoppingItem {
     pub item_id: String,
     pub name: String,
+    pub rank: String,
     pub icon_url: String,
     pub quantity: u32,
     pub category: String,
@@ -440,7 +489,9 @@ pub struct UiBarterTreeResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiHideoutIngredient {
     pub name: String,
+    pub rank: String,
     pub quantity: u32,
+    pub icon_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -450,9 +501,10 @@ pub struct UiHideoutRecipe {
     pub station: String,
     pub level: u32,
     pub result_item: String,
+    pub result_rank: String,
     pub result_qty: u32,
     pub energy_cost: f32,
-    pub craft_time_sec: u32,
+    pub icon_url: String,
     pub ingredients: Vec<UiHideoutIngredient>,
 }
 
@@ -569,6 +621,55 @@ pub struct UiExboCharacterResult {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Number with spaces between thousands: 1840000 gives "1 840 000".
+fn grouped(value: f64) -> String {
+    let digits = format!("{:.0}", value.abs());
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push('\u{a0}');
+        }
+        out.push(ch);
+    }
+    if value < 0.0 && digits != "0" {
+        out.insert(0, '-');
+    }
+    out
+}
+
+/// One plain sentence about whether prizes prefer some cells.
+fn pattern_verdict(boards: usize, p_value: f64, z_scores: &[f64]) -> String {
+    if boards < 15 {
+        return trf!(
+            "Пока мало карт: {} из 15.",
+            "Not enough cards yet: {} of 15.",
+            "Поки мало карток: {} з 15.",
+            boards
+        );
+    }
+    if p_value >= 0.05 {
+        return tr(
+            "Призы выпадают случайно, любимых ячеек нет.",
+            "Prizes are random, no cell is special.",
+            "Призи випадають випадково, улюблених клітинок немає.",
+        )
+        .to_string();
+    }
+    let mut order: Vec<usize> = (0..z_scores.len()).collect();
+    order.sort_by(|&a, &b| z_scores[b].total_cmp(&z_scores[a]));
+    let hot: Vec<String> = order
+        .iter()
+        .take(3)
+        .map(|&i| format!("{}{}", (b'A' + (i % 6) as u8) as char, i / 6 + 1))
+        .collect();
+    trf!(
+        "Чаще всего призы в {}.",
+        "Prizes land most often in {}.",
+        "Найчастіше призи в {}.",
+        hot.join(", ")
+    )
+}
+
 fn normalize_rank_short(raw: &str) -> String {
     let up = raw.trim().to_ascii_uppercase();
     match up.as_str() {
@@ -581,130 +682,109 @@ fn normalize_rank_short(raw: &str) -> String {
     }
 }
 
-fn primary_metric_for(item: &ItemRecord) -> Option<String> {
-    if let Some(ref w) = item.weapon {
-        return Some(format!("{:.1} урон · {:.0} RPM", w.start_damage, w.rate_of_fire));
-    }
-    if let Some(ref a) = item.armor {
-        return Some(format!("{:.0} пулестойк. · {:.1} кг", a.bullet_resistance, item.weight));
-    }
-    if let Some(ref c) = item.container {
-        return Some(format!(
-            "{} слот. · {:.0}% защита",
-            c.slots, c.inner_protection
-        ));
-    }
-    if let Some(ref b) = item.bullet {
-        return Some(format!(
-            "{:+.0}% урон · {:+.0}% пробив",
-            b.damage_modifier_pct, b.piercing
-        ));
-    }
-    if item.weight > 0.0 {
-        return Some(format!("{:.2} кг", item.weight));
-    }
-    None
+fn weight_text(weight: f32) -> String {
+    trf!("{} кг", "{} kg", "{} кг", decimal(weight))
 }
 
-fn item_to_summary(item: &ItemRecord) -> UiItemSummary {
+/// Number with the decimal separator of the interface language, without extra zeros.
+fn decimal(value: f32) -> String {
+    let text = format!("{value:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    match app_i18n::lang() {
+        app_i18n::Lang::En => text.to_string(),
+        _ => text.replace('.', ","),
+    }
+}
+
+fn primary_metric_for(item: &ItemRecord) -> Option<String> {
+    if let Some(w) = &item.weapon {
+        return Some(trf!(
+            "Урон {}, темп {:.0}",
+            "Damage {}, rate {:.0}",
+            "Шкода {}, темп {:.0}",
+            decimal(w.start_damage),
+            w.rate_of_fire
+        ));
+    }
+    if let Some(a) = &item.armor {
+        return Some(trf!(
+            "Пулестойкость {}, {}",
+            "Bullet resistance {}, {}",
+            "Кулестійкість {}, {}",
+            decimal(a.bullet_resistance),
+            weight_text(item.weight)
+        ));
+    }
+    if let Some(c) = &item.container {
+        return Some(trf!(
+            "Слотов {}, защита {}%",
+            "Slots {}, protection {}%",
+            "Слотів {}, захист {}%",
+            c.slots,
+            decimal(c.inner_protection)
+        ));
+    }
+    (item.weight > 0.0).then(|| weight_text(item.weight))
+}
+
+fn item_to_summary(store: &DatabaseStore, item: &ItemRecord) -> UiItemSummary {
     UiItemSummary {
         id: item.id.clone(),
-        name: if item.name_ru.is_empty() {
-            item.name_en.clone()
-        } else {
-            item.name_ru.clone()
-        },
+        name: item.name.clone(),
         category: item.category.clone(),
-        category_label: category_label_ru(&item.category).to_string(),
+        category_label: group_label(&item.group).to_string(),
         rank: normalize_rank_short(&item.rank),
-        icon_url: icon_url(&item.icon_path),
+        icon_url: icon_url(store.meta().realm, &item.icon_path),
         weight: if item.weight > 0.0 { Some(item.weight) } else { None },
         primary_metric: primary_metric_for(item),
     }
 }
 
-fn item_to_detail(item: &ItemRecord) -> UiItemDetail {
-    let summary = item_to_summary(item);
-    let mut stats: Vec<UiItemStat> = Vec::new();
-    let mut raw_stats: HashMap<String, f32> = HashMap::new();
+fn item_ref(store: &DatabaseStore, id: &str, amount: u32) -> Option<UiItemRef> {
+    let item = store.get_item(id)?;
+    Some(UiItemRef {
+        item_id: item.id.clone(),
+        name: item.name.clone(),
+        rank: normalize_rank_short(&item.rank),
+        icon_url: icon_url(store.meta().realm, &item.icon_path),
+        amount,
+    })
+}
 
-    if item.weight > 0.0 {
-        raw_stats.insert("weight".to_string(), item.weight);
+/// Splits a price into roubles and trade coins.
+fn split_currency(currency: &str, cost: u64) -> (u64, u64) {
+    if currency == "money" {
+        (cost, 0)
+    } else {
+        (0, cost)
     }
-    for ns in &item.numeric_stats {
-        raw_stats.insert(ns.key.clone(), ns.value);
-        stats.push(UiItemStat {
-            key: ns.key.clone(),
-            label: if ns.name_ru.is_empty() {
-                ns.key.clone()
-            } else {
-                ns.name_ru.clone()
-            },
-            value: if ns.formatted_ru.is_empty() {
-                format!("{:.2}", ns.value)
-            } else {
-                ns.formatted_ru.clone()
-            },
-            numeric: Some(ns.value),
-            min: None,
-            max: None,
-            unit: None,
-            group: Some("Характеристики".to_string()),
-        });
-    }
-    for rs in &item.range_stats {
-        raw_stats.insert(rs.key.clone(), rs.max);
-        stats.push(UiItemStat {
-            key: rs.key.clone(),
-            label: if rs.name_ru.is_empty() {
-                rs.key.clone()
-            } else {
-                rs.name_ru.clone()
-            },
-            value: if rs.formatted_ru.is_empty() {
-                format!("{:.2} .. {:.2}", rs.min, rs.max)
-            } else {
-                rs.formatted_ru.clone()
-            },
-            numeric: Some(rs.max),
-            min: Some(rs.min),
-            max: Some(rs.max),
-            unit: None,
-            group: Some("Диапазон".to_string()),
-        });
-    }
-    for kv in &item.key_values {
-        stats.push(UiItemStat {
-            key: kv.key.clone(),
-            label: if kv.name_ru.is_empty() {
-                kv.key.clone()
-            } else {
-                kv.name_ru.clone()
-            },
-            value: kv.value_ru.clone(),
-            numeric: None,
-            min: None,
-            max: None,
-            unit: None,
-            group: Some("Общие".to_string()),
-        });
-    }
+}
 
-    if let Some(ref w) = item.weapon {
-        raw_stats.insert("damage".to_string(), w.start_damage);
-        raw_stats.insert("end_damage".to_string(), w.end_damage);
-        raw_stats.insert("rof".to_string(), w.rate_of_fire);
-        raw_stats.insert("clip".to_string(), w.clip_size as f32);
-        raw_stats.insert("reload".to_string(), w.reload_time);
-        raw_stats.insert("recoil".to_string(), w.recoil);
-        raw_stats.insert("spread".to_string(), w.spread);
-        raw_stats.insert("head_mult".to_string(), w.head_multiplier);
-    }
-    if let Some(ref a) = item.armor {
-        raw_stats.insert("bullet_resistance".to_string(), a.bullet_resistance);
-        raw_stats.insert("speed".to_string(), a.speed_modifier);
-        raw_stats.insert("carry_weight".to_string(), a.carry_weight);
-    }
+fn item_to_detail(store: &DatabaseStore, item: &ItemRecord, level: u8, quality: f32) -> UiItemDetail {
+    let summary = item_to_summary(store, item);
+    let refs = |list: &[ItemAmount]| -> Vec<UiItemRef> {
+        list.iter().filter_map(|x| item_ref(store, &x.item_id, x.amount)).collect()
+    };
+    let used = |ids: &[String]| -> Vec<UiItemRef> {
+        ids.iter().filter_map(|id| item_ref(store, id, 1)).collect()
+    };
+    let sources = item_sources(store, &item.id);
+    let stats = stats_at(item, level, quality)
+        .into_iter()
+        .map(|s| UiItemStat {
+            key: s.key,
+            label: s.name,
+            value: s.value,
+            numeric: s.number,
+            tone: match s.tone {
+                Tone::Good => "good",
+                Tone::Bad => "bad",
+                Tone::Neutral => "neutral",
+            }
+            .to_string(),
+            changed: s.changed,
+        })
+        .collect();
 
     UiItemDetail {
         id: summary.id,
@@ -715,13 +795,41 @@ fn item_to_detail(item: &ItemRecord) -> UiItemDetail {
         icon_url: summary.icon_url,
         weight: summary.weight,
         primary_metric: summary.primary_metric,
-        description: if item.description_ru.is_empty() {
-            item.description_en.clone()
-        } else {
-            item.description_ru.clone()
-        },
+        description: item.description.clone(),
         stats,
-        raw_stats,
+        upgradable: is_upgradable(item),
+        has_quality: item.is_artefact(),
+        tradable: is_tradable(&item.status),
+        from_anomaly: item.is_artefact(),
+        barter: sources
+            .barter
+            .iter()
+            .map(|b| UiBarterSource {
+                places: b.places.clone(),
+                level: b.required_level,
+                offers: b
+                    .offers
+                    .iter()
+                    .map(|o| {
+                        let (money, trade_coins) = split_currency(&o.currency, o.cost);
+                        UiBarterOffer { money, trade_coins, items: refs(&o.required_items) }
+                    })
+                    .collect(),
+            })
+            .collect(),
+        crafts: sources
+            .crafts
+            .iter()
+            .map(|c| UiCraftSource {
+                bench: c.bench.to_string(),
+                amount: c.amount,
+                skills: c.perks.iter().map(|(name, level)| format!("{name} {level}")).collect(),
+                energy: c.energy,
+                items: refs(&c.ingredients),
+            })
+            .collect(),
+        used_in_barter: used(&sources.barter_uses),
+        used_in_crafts: used(&sources.craft_uses),
     }
 }
 
@@ -734,15 +842,28 @@ where
         .read()
         .map_err(|_| "DB lock poisoned".to_string())?;
     let Some(ref store) = *guard else {
-        return Err("База данных EXBO не загружена. Выполните синхронизацию в Настройках.".to_string());
+        return Err(tr(
+            "База предметов не загружена. Обнови её в настройках",
+            "The item database is not loaded. Update it in settings",
+            "База предметів не завантажена. Онови її в налаштуваннях",
+        )
+        .to_string());
     };
     f(store)
+}
+
+/// Opens the database of the chosen server in the chosen language.
+fn reload_database(state: &AppState, config: &AppConfig) -> Result<(), String> {
+    let (store, ms) = load_database(&state.paths, config);
+    *state.db.write().map_err(|e| e.to_string())? = store;
+    *state.db_load_ms.lock().unwrap() = ms;
+    Ok(())
 }
 
 fn build_db_meta(state: &AppState, store: &DatabaseStore) -> UiDbMeta {
     let m = store.meta();
     let load_ms = *state.db_load_ms.lock().unwrap();
-    let snap_kb = fs::metadata(&state.paths.exbo_db_path)
+    let snap_kb = fs::metadata(state.paths.database_path(m.realm))
         .map(|md| md.len() / 1024)
         .unwrap_or(0);
     let synced_at = {
@@ -763,6 +884,7 @@ fn build_db_meta(state: &AppState, store: &DatabaseStore) -> UiDbMeta {
         synced_at,
         load_time_ms: (load_ms * 10.0).round() / 10.0,
         snapshot_size_kb: snap_kb,
+        realm: m.realm.folder().to_string(),
     }
 }
 
@@ -801,9 +923,12 @@ pub fn save_config(
 ) -> Result<AppConfig, String> {
     config.sanitize();
 
-    let (hotkeys_changed, map_changed, url_changed, preset_changed) = {
+    let (hotkeys_changed, map_changed, url_changed, preset_changed, texts_changed, lang_changed) = {
         let mut guard = state.config.lock().unwrap();
         let hk_diff = guard.hotkeys != config.hotkeys;
+        let lang_diff = guard.language != config.language;
+        let texts_diff =
+            guard.realm() != config.realm() || guard.text_prefs() != config.text_prefs();
         let url_diff = guard.map_url != config.map_url;
         let preset_diff = guard.map_preset != config.map_preset;
         let map_diff = url_diff
@@ -820,16 +945,32 @@ pub fn save_config(
             config.map_rect = guard.map_rect.clone();
         }
         *guard = config.clone();
-        (hk_diff, map_diff, url_diff, preset_diff)
+        (hk_diff, map_diff, url_diff, preset_diff, texts_diff, lang_diff)
     };
 
     persist_config(&config, &state.paths.config_path)
-        .map_err(|e| format!("Failed to save config: {}", e))?;
+        .map_err(|e| {
+            trf!(
+                "Настройки не сохранились: {}",
+                "Settings were not saved: {}",
+                "Налаштування не збереглися: {}",
+                e
+            )
+        })?;
 
     if hotkeys_changed {
         if let Ok(hk) = state.hotkeys.lock() {
             let _ = hk.register_all(config.hotkeys.clone());
         }
+    }
+    if lang_changed {
+        app_i18n::set_lang(config.lang());
+        refresh_tray_menu(&app);
+        // The title of the map window is set when it is created.
+        unload_map_engine(&app, &config, &state.map_tracker);
+    }
+    if texts_changed {
+        reload_database(&state, &config)?;
     }
     if map_changed {
         sync_map_window_styles(&app, &config, &state.map_tracker, preset_changed, url_changed);
@@ -849,7 +990,7 @@ pub fn run_diagnostics(app: AppHandle, state: State<'_, AppState>) -> Diagnostic
     let game_title = game
         .as_ref()
         .map(|g| g.title.clone())
-        .unwrap_or_else(|| "Не найдено".to_string());
+        .unwrap_or_else(|| tr("Не найдено", "Not found", "Не знайдено").to_string());
 
     let (wda_supported, overlay_dpi) = state
         .overlay
@@ -891,48 +1032,48 @@ pub fn run_diagnostics(app: AppHandle, state: State<'_, AppState>) -> Diagnostic
     let checks = vec![
         DiagnosticCheckDto {
             id: "game_window".to_string(),
-            label: "Окно STALZONE / STALCRAFT".to_string(),
+            label: tr("Игра", "Game", "Гра").to_string(),
             status: if game_found { "ok" } else { "warn" }.to_string(),
             detail: if let Some(ref g) = game {
-                format!("{} ({}x{}, {})", g.title, g.client_rect.2, g.client_rect.3, g.window_mode)
+                format!("{}, {}×{}", g.title, g.client_rect.2, g.client_rect.3)
             } else {
-                "Игра не запущена — захват экрана в режиме сна (0% CPU)".to_string()
+                tr("Не запущена", "Not running", "Не запущена").to_string()
             },
         },
         DiagnosticCheckDto {
             id: "wda".to_string(),
-            label: "Защита оверлея WDA_EXCLUDEFROMCAPTURE".to_string(),
-            status: if wda_supported { "ok" } else { "error" }.to_string(),
+            label: tr("Подсказки не мешают чтению поля", "Hints do not cover the board", "Підказки не заважають читати поле").to_string(),
+            status: if wda_supported { "ok" } else { "warn" }.to_string(),
             detail: if wda_supported {
-                "Активна (0x11) — 0 пикселей оверлея в захвате экрана".to_string()
+                tr("Программа не видит своих меток", "The app does not see its own marks", "Програма не бачить своїх міток").to_string()
             } else {
-                "Не подтверждена Win32 DWM".to_string()
+                tr("Старая Windows: метки могут сбивать чтение поля", "Old Windows: marks may confuse board reading", "Стара Windows: мітки можуть збивати читання поля").to_string()
             },
         },
         DiagnosticCheckDto {
             id: "hotkeys".to_string(),
-            label: "Глобальные горячие клавиши (Win32 RegisterHotKey)".to_string(),
+            label: tr("Горячие клавиши", "Hotkeys", "Гарячі клавіші").to_string(),
             status: if hotkey_conflicts.is_empty() { "ok" } else { "warn" }.to_string(),
             detail: if hotkey_conflicts.is_empty() {
-                format!("Все {} хоткеев зарегистрированы без конфликтов", hk_results.len())
+                tr("Все работают", "All work", "Усі працюють").to_string()
             } else {
-                format!("Конфликты: {}", hotkey_conflicts.join("; "))
+                hotkey_conflicts.join("; ")
             },
         },
         DiagnosticCheckDto {
             id: "dpi".to_string(),
-            label: "Масштаб Windows DPI".to_string(),
+            label: tr("Масштаб экрана", "Screen scale", "Масштаб екрана").to_string(),
             status: "ok".to_string(),
-            detail: format!("{:.0}% ({:.2}x)", overlay_dpi * 100.0, overlay_dpi),
+            detail: format!("{:.0}%", overlay_dpi * 100.0),
         },
         DiagnosticCheckDto {
             id: "exbo_db".to_string(),
-            label: "Локальная база EXBO (Apache-2.0)".to_string(),
+            label: tr("База предметов", "Item database", "База предметів").to_string(),
             status: if db_count > 0 { "ok" } else { "warn" }.to_string(),
             detail: if db_count > 0 {
-                format!("Загружено {} предметов", db_count)
+                trf!("Предметов: {}", "Items: {}", "Предметів: {}", grouped(db_count as f64))
             } else {
-                "Снимок data/exbo_db.zst не найден".to_string()
+                tr("Не найдена. Обнови её в настройках", "Not found. Update it in settings", "Не знайдена. Онови її в налаштуваннях").to_string()
             },
         },
     ];
@@ -952,10 +1093,14 @@ pub fn run_diagnostics(app: AppHandle, state: State<'_, AppState>) -> Diagnostic
 pub async fn check_updates() -> Result<Option<UpdateInfo>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let res = check_latest_release_default();
-        if let Some(err) = res.error {
-            Err(err)
-        } else {
-            Ok(res.update)
+        match res.error {
+            Some(e) => Err(trf!(
+                "Не получилось проверить обновления: {}",
+                "Could not check for updates: {}",
+                "Не вдалося перевірити оновлення: {}",
+                e
+            )),
+            None => Ok(res.update),
         }
     })
     .await
@@ -989,7 +1134,12 @@ pub fn apply_update(
 ) -> Result<bool, String> {
     let zip = PathBuf::from(&archive_path);
     if !zip.is_file() {
-        return Err(format!("Архив обновления не найден: {}", archive_path));
+        return Err(trf!(
+            "Файл обновления не найден: {}",
+            "Update file not found: {}",
+            "Файл оновлення не знайдено: {}",
+            archive_path
+        ));
     }
     launch_portable_updater(&zip, &state.paths.app_dir)?;
     // Gracefully exit after launching detached PowerShell updater
@@ -1037,13 +1187,13 @@ pub fn get_memory_stats(app: AppHandle, state: State<'_, AppState>) -> MemorySta
 pub fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err("Разрешены только HTTP/HTTPS ссылки".to_string());
+        return Err(tr("Ссылка должна начинаться с https://", "The link must start with https://", "Посилання має починатися з https://").to_string());
     }
     Command::new("cmd")
         .args(["/C", "start", "", trimmed])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| format!("Не удалось открыть ссылку: {}", e))?;
+        .map_err(|e| trf!("Ссылка не открылась: {}", "The link did not open: {}", "Посилання не відкрилося: {}", e))?;
     Ok(())
 }
 
@@ -1101,12 +1251,17 @@ pub fn snowman_start_calibrator(state: State<'_, AppState>) -> CalibratorStartDt
     if started {
         CalibratorStartDto {
             started: true,
-            message: "Калибратор 5x6 запущен. Выделите сетку мышью (Esc — отмена).".to_string(),
+            message: tr(
+                "Обведи поле снеговика мышью",
+                "Drag a box around the snowman grid",
+                "Обведи поле сніговика мишею",
+            )
+            .to_string(),
         }
     } else {
         CalibratorStartDto {
             started: false,
-            message: "Калибратор уже открыт.".to_string(),
+            message: tr("Окно выбора поля уже открыто", "The grid window is already open", "Вікно вибору поля вже відкрите").to_string(),
         }
     }
 }
@@ -1138,7 +1293,7 @@ pub fn snowman_get_stats(
         rolling_avg: detailed_raw.rolling_avg,
         luck_index: detailed_raw.luck_index,
         deviation_extra_clicks: detailed_raw.deviation_extra_clicks,
-        follow_rate: detailed_raw.follow_rate,
+        follow_rate: detailed_raw.follow_rate * 100.0,
         current_streak_le11: detailed_raw.current_streak_le11,
         best_streak_le11: detailed_raw.best_streak_le11,
         avg_duration_sec: detailed_raw.avg_duration_sec,
@@ -1168,17 +1323,10 @@ pub fn snowman_get_stats(
                         a.move_history
                             .iter()
                             .map(|mv| {
-                                let res = if mv.bg == "yellow" {
-                                    "yellow"
-                                } else if mv.border == "yellow" {
-                                    "green"
-                                } else {
-                                    "blue"
-                                };
                                 UiMoveHistoryEntry {
                                     step: mv.step,
                                     cell: mv.cell,
-                                    result: res.to_string(),
+                                    result: move_result(mv).to_string(),
                                     recommended_cell: mv.cell,
                                     ev_before: mv.prob_before,
                                 }
@@ -1201,11 +1349,52 @@ pub fn snowman_get_stats(
         })
         .collect();
 
+    let drops = count_drops(
+        stats_guard.records.iter().filter(|r| mf.is_none_or(|m| r.mode == m)).map(|r| {
+            let moves = analytics_by_ts.get(r.timestamp.as_str()).map(|a| a.move_history.as_slice());
+            (r.clicks_used, moves.unwrap_or_default())
+        }),
+    );
+
     UiStatsResponse {
         summary,
         detailed,
+        drops,
         history,
     }
+}
+
+/// Result of one opened cell the way the interface names it.
+fn move_result(mv: &snowman_core::MoveTrace) -> &'static str {
+    if mv.bg == "yellow" {
+        "yellow"
+    } else if mv.border == "yellow" {
+        "green"
+    } else {
+        "blue"
+    }
+}
+
+/// Sums the rewards over finished cards: opened cells of each card and the moves known for it.
+fn count_drops<'a>(
+    cards: impl Iterator<Item = (usize, &'a [snowman_core::MoveTrace])>,
+) -> UiDropStats {
+    let mut out = UiDropStats::default();
+    for (clicks, moves) in cards {
+        out.total += clicks;
+        // A finished card always has its four prizes open, even when the moves are unknown.
+        let yellow = clicks.min(4);
+        let rest = clicks - yellow;
+        out.yellow += yellow;
+        if moves.len() == clicks {
+            let green = moves.iter().filter(|m| move_result(m) == "green").count().min(rest);
+            out.green += green;
+            out.blue += rest - green;
+        } else {
+            out.unknown += rest;
+        }
+    }
+    out
 }
 
 #[tauri::command]
@@ -1289,15 +1478,7 @@ pub fn snowman_get_patterns(state: State<'_, AppState>) -> UiPatternAnalysis {
         (11.35, 11.35)
     };
 
-    let verdict = if report.insights.is_empty() {
-        if report.num_boards < 15 {
-            "Недостаточно партий для статистически значимых выводов (нужно >= 15).".to_string()
-        } else {
-            "Распределение совместимо с равномерным случайным полем.".to_string()
-        }
-    } else {
-        report.insights.join(" ")
-    };
+    let verdict = pattern_verdict(report.num_boards, report.cell_chi2_p, &report.cell_z_scores);
 
     UiPatternAnalysis {
         sample_size: report.num_boards,
@@ -1316,88 +1497,6 @@ pub fn snowman_get_patterns(state: State<'_, AppState>) -> UiPatternAnalysis {
         kfold_adaptive_ev: kf_a,
         verdict,
     }
-}
-
-#[tauri::command]
-pub async fn snowman_run_benchmark(
-    state: State<'_, AppState>,
-    games: usize,
-) -> Result<UiBenchmarkResult, String> {
-    let n = games.clamp(10, 2000);
-    let book_path = state.paths.opening_book_path.clone();
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let opt_book = if book_path.is_file() {
-            Some(book_path.as_path())
-        } else {
-            None
-        };
-        let res = run_benchmark(n, 42, opt_book, true)?;
-
-        let build_hist = |clicks: &[usize]| -> BTreeMap<String, usize> {
-            let mut m = BTreeMap::new();
-            for &c in clicks {
-                *m.entry(c.to_string()).or_insert(0) += 1;
-            }
-            m
-        };
-
-        let find_report = |needle: &str| {
-            res.reports
-                .iter()
-                .find(|r| r.name.to_ascii_lowercase().contains(needle))
-        };
-
-        let solver_rep = find_report("optimal")
-            .or_else(|| find_report("solver"))
-            .or_else(|| res.reports.last());
-        let diamond_rep = find_report("diamond");
-        let random_rep = find_report("random");
-
-        let (s_mean, s_med, s_p95, s_ms, s_hist) = if let Some(r) = solver_rep {
-            let mut sorted = r.clicks_list.clone();
-            sorted.sort_unstable();
-            let p95 = if sorted.is_empty() {
-                r.p90_clicks
-            } else {
-                let idx = ((sorted.len() as f64) * 0.95).floor() as usize;
-                sorted[idx.min(sorted.len() - 1)] as f64
-            };
-            (
-                r.mean_clicks,
-                r.median_clicks,
-                p95,
-                r.avg_move_ms,
-                build_hist(&r.clicks_list),
-            )
-        } else {
-            (0.0, 0.0, 0.0, 0.0, BTreeMap::new())
-        };
-
-        let (d_mean, d_hist) = diamond_rep
-            .map(|r| (r.mean_clicks, build_hist(&r.clicks_list)))
-            .unwrap_or((12.69, BTreeMap::new()));
-
-        let (r_mean, r_hist) = random_rep
-            .map(|r| (r.mean_clicks, build_hist(&r.clicks_list)))
-            .unwrap_or((24.8, BTreeMap::new()));
-
-        Ok(UiBenchmarkResult {
-            games: res.games,
-            solver_mean: s_mean,
-            solver_median: s_med,
-            solver_p95: s_p95,
-            solver_avg_ms_per_move: s_ms,
-            diamond_mean: d_mean,
-            random_mean: r_mean,
-            solver_histogram: s_hist,
-            diamond_histogram: d_hist,
-            random_histogram: r_hist,
-            elapsed_ms: res.elapsed_ms,
-        })
-    })
-    .await
-    .map_err(|e| format!("benchmark join error: {}", e))?
 }
 
 #[tauri::command]
@@ -1420,48 +1519,29 @@ pub fn db_get_meta(state: State<'_, AppState>) -> Result<UiDbMeta, String> {
 }
 
 #[tauri::command]
-pub async fn db_sync_from_github(state: State<'_, AppState>) -> Result<UiDbMeta, String> {
-    let snap_path = state.paths.exbo_db_path.clone();
-    let current_sha = state
-        .db
-        .read()
-        .ok()
-        .and_then(|g| g.as_ref().map(|s| s.meta().commit_sha.clone()));
-
-    let db_arc = state.db.clone();
-    let load_ms_arc = state.db_load_ms.clone();
-    let config_arc = state.config.clone();
-    let cfg_path = state.paths.config_path.clone();
-
+pub async fn db_sync_from_github(app: AppHandle) -> Result<UiDbMeta, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let sync_res = sync_from_github(&snap_path, current_sha.as_deref(), true)
-            .map_err(|e| format!("EXBO DB sync error: {}", e))?;
-
-        let t0 = Instant::now();
-        let new_store = DatabaseStore::load_from_file(&snap_path)
-            .map_err(|e| format!("Reload snapshot failed: {}", e))?;
-        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let synced_at = chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
-
-        {
-            let mut cfg = config_arc.lock().unwrap();
-            cfg.last_db_sync = synced_at.clone();
-            let _ = persist_config(&cfg, &cfg_path);
+        let state = app.state::<AppState>();
+        let failed = |e: String| {
+            trf!(
+                "База предметов не обновилась: {}",
+                "The item database was not updated: {}",
+                "База предметів не оновилася: {}",
+                e
+            )
+        };
+        for db in download_databases().map_err(|e| failed(e.to_string()))? {
+            let path = state.paths.data_dir.join(db.meta.realm.file_name());
+            write_snapshot(&db, &path, 19).map_err(|e| failed(e.to_string()))?;
         }
-        *load_ms_arc.lock().unwrap() = elapsed_ms;
-
-        let meta = new_store.meta().clone();
-        *db_arc.write().unwrap() = Some(new_store);
-
-        Ok(UiDbMeta {
-            items_count: meta.item_count,
-            barter_settlements: meta.barter_settlement_count,
-            hideout_recipes: meta.hideout_recipe_count,
-            commit_sha: sync_res.latest_sha.chars().take(10).collect(),
-            synced_at,
-            load_time_ms: (elapsed_ms * 10.0).round() / 10.0,
-            snapshot_size_kb: sync_res.snapshot_bytes / 1024,
-        })
+        let cfg = {
+            let mut cfg = state.config.lock().unwrap();
+            cfg.last_db_sync = chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
+            let _ = persist_config(&cfg, &state.paths.config_path);
+            cfg.clone()
+        };
+        reload_database(&state, &cfg)?;
+        with_db(&state, |store| Ok(build_db_meta(&state, store)))
     })
     .await
     .map_err(|e| format!("db sync join error: {}", e))?
@@ -1483,56 +1563,37 @@ pub fn db_search_items(
         let hits = store.search_items(&query, cat_filter, rank_filter, lim);
         let out = hits
             .into_iter()
-            .filter_map(|h| store.get_item(&h.id).map(item_to_summary))
+            .filter_map(|h| store.get_item(&h.id).map(|item| item_to_summary(store, item)))
             .collect();
         Ok(out)
     })
 }
 
 #[tauri::command]
-pub fn db_get_item(state: State<'_, AppState>, id: String) -> Result<Option<UiItemDetail>, String> {
+pub fn db_get_item(
+    state: State<'_, AppState>,
+    id: String,
+    level: Option<u8>,
+    quality: Option<f32>,
+) -> Result<Option<UiItemDetail>, String> {
+    let level = level.unwrap_or(0).min(15);
+    let quality = quality.unwrap_or(100.0).clamp(MIN_QUALITY_PCT, MAX_QUALITY_PCT);
     with_db(&state, |store| {
-        Ok(store.get_item(&id).map(item_to_detail))
+        Ok(store.get_item(&id).map(|item| item_to_detail(store, item, level, quality)))
     })
 }
 
 #[tauri::command]
 pub fn db_list_categories(state: State<'_, AppState>) -> Result<Vec<UiCategoryEntry>, String> {
-    with_db(&state, |store| {
-        let mut by_top: BTreeMap<String, usize> = BTreeMap::new();
-        for c in store.list_categories() {
-            *by_top.entry(c.top_category.clone()).or_insert(0) += c.count;
+    fn to_ui(entry: CatalogEntry) -> UiCategoryEntry {
+        UiCategoryEntry {
+            id: entry.id,
+            label: entry.label.to_string(),
+            count: entry.count,
+            groups: entry.groups.into_iter().map(to_ui).collect(),
         }
-        let mut out = vec![UiCategoryEntry {
-            id: "all".to_string(),
-            label: "Все категории".to_string(),
-            count: store.meta().item_count,
-        }];
-        for (top, count) in by_top {
-            let label = match top.as_str() {
-                "weapon" => "Оружие",
-                "armor" => "Броня",
-                "containers" => "Контейнеры",
-                "artefact" => "Артефакты",
-                "attachment" => "Модули",
-                "bullet" => "Патроны",
-                "medicine" => "Медицина",
-                "food" => "Еда и напитки",
-                "grenade" => "Гранаты",
-                "backpack" => "Рюкзаки",
-                "device" => "Устройства",
-                "misc" => "Прочее",
-                other => other,
-            }
-            .to_string();
-            out.push(UiCategoryEntry {
-                id: top,
-                label,
-                count,
-            });
-        }
-        Ok(out)
-    })
+    }
+    with_db(&state, |store| Ok(catalog(store).into_iter().map(to_ui).collect()))
 }
 
 fn to_db_build_input(input: &UiBuildInput) -> DbBuildInput {
@@ -1546,7 +1607,7 @@ fn to_db_build_input(input: &UiBuildInput) -> DbBuildInput {
             .filter(|a| !a.item_id.is_empty())
             .map(|a| ArtefactSlotInput {
                 item_id: a.item_id.clone(),
-                quality_pct: a.quality_pct.clamp(0.0, 150.0),
+                quality_pct: a.quality_pct.clamp(MIN_QUALITY_PCT, MAX_QUALITY_PCT),
                 upgrade: a.upgrade.min(15),
             })
             .collect(),
@@ -1576,7 +1637,7 @@ pub fn calc_build(
                 };
                 UiContaminationMetric {
                     key: key.to_string(),
-                    label: c.label_ru,
+                    label: c.label,
                     value: c.net,
                     protection: c.raw_positive - c.after_protection,
                     threshold: c.threshold,
@@ -1653,7 +1714,7 @@ pub fn save_build(
     let item = UiSavedBuild {
         id,
         name: if name.trim().is_empty() {
-            "Новая сборка".to_string()
+            tr("Новая сборка", "New build", "Нова збірка").to_string()
         } else {
             name.trim().to_string()
         },
@@ -1732,10 +1793,10 @@ pub fn calc_ttk(state: State<'_, AppState>, input: UiTtkInput) -> Result<UiTtkRe
         };
 
         Ok(UiTtkResult {
-            weapon_name: res.weapon_name_ru,
+            weapon_name: res.weapon_name,
             bullet_name: res
-                .bullet_name_ru
-                .unwrap_or_else(|| "Стандартный патрон".to_string()),
+                .bullet_name
+                .unwrap_or_else(|| tr("Обычный патрон", "Standard round", "Звичайний набій").to_string()),
             rate_of_fire: res.rate_of_fire,
             clip_size: res.clip_size,
             reload_time: res.reload_time,
@@ -1758,22 +1819,26 @@ pub fn get_compatible_attachments(
         Ok(list
             .into_iter()
             .map(|a| {
-                let modifiers: HashMap<String, f32> = a
+                let mut effects: Vec<String> = a
                     .modifiers
                     .into_iter()
-                    .map(|m| (m.key, m.value))
+                    .filter(|m| m.value != 0.0)
+                    .map(|m| format!("{} {}", m.name, m.formatted))
                     .collect();
+                if let Some(size) = a.clip_size_override {
+                    effects.insert(0, trf!("Магазин {}", "Magazine {}", "Магазин {}", size));
+                }
                 UiAttachmentItem {
                     id: a.id,
-                    name: a.name_ru,
-                    slot: if a.slot_name_ru.is_empty() {
+                    name: a.name,
+                    slot: if a.slot_name.is_empty() {
                         a.slot_category
                     } else {
-                        a.slot_name_ru
+                        a.slot_name
                     },
                     rank: normalize_rank_short(&a.rank),
-                    icon_url: icon_url(&a.icon_path),
-                    modifiers,
+                    icon_url: icon_url(store.meta().realm, &a.icon_path),
+                    effects,
                 }
             })
             .collect())
@@ -1789,19 +1854,22 @@ pub fn calc_modules(
     with_db(&state, |store| {
         let res = db_calc_modules(store, &weapon_id, &attachment_ids)
             .map_err(|e| e.to_string())?;
-        let mut base = HashMap::new();
-        let mut modified = HashMap::new();
-        let mut deltas_pct = HashMap::new();
-        for s in res.stats {
-            base.insert(s.label_ru.clone(), s.base_value);
-            modified.insert(s.label_ru.clone(), s.modified_value);
-            deltas_pct.insert(s.label_ru, s.delta_pct);
-        }
         Ok(UiModuleCalcResult {
-            weapon_name: res.weapon_name_ru,
-            base,
-            modified,
-            deltas_pct,
+            weapon_name: res.weapon_name,
+            stats: res
+                .stats
+                .into_iter()
+                .map(|s| UiModuleStat {
+                    key: s.key,
+                    label: s.label,
+                    unit: s.unit,
+                    base: s.base_value,
+                    modified: s.modified_value,
+                    delta: s.delta,
+                    delta_pct: s.delta_pct,
+                    higher_is_better: s.higher_is_better,
+                })
+                .collect(),
         })
     })
 }
@@ -1818,29 +1886,26 @@ pub fn list_barter_targets(
             .into_iter()
             .map(|t| UiBarterTarget {
                 item_id: t.item_id,
-                name: t.name_ru,
+                name: t.name,
                 rank: normalize_rank_short(&t.rank),
                 category: t.category,
-                settlement: t.settlement_title_ru,
+                settlement: t.settlement_title,
                 settlement_level: t.settlement_required_level,
-                icon_url: icon_url(&t.icon_path),
+                icon_url: icon_url(store.meta().realm, &t.icon_path),
             })
             .collect())
     })
 }
 
-fn map_barter_node(n: &stalzone_db::BarterTreeNode) -> UiBarterTreeNode {
-    let (money, trade_coins) = match n.currency.as_deref() {
-        Some(c) if c.to_ascii_lowercase().contains("coin") || c.contains("обмен") => (0, n.cost),
-        Some(_) => (n.cost, 0),
-        None => (0, 0),
-    };
+fn map_barter_node(store: &DatabaseStore, n: &stalzone_db::BarterTreeNode) -> UiBarterTreeNode {
+    let (money, trade_coins) =
+        n.currency.as_deref().map_or((0, 0), |currency| split_currency(currency, n.cost));
     UiBarterTreeNode {
         item_id: n.item_id.clone(),
-        name: n.name_ru.clone(),
+        name: n.name.clone(),
         rank: normalize_rank_short(&n.rank),
-        icon_url: icon_url(&n.icon_path),
-        settlement: n.settlement_title_ru.clone(),
+        icon_url: icon_url(store.meta().realm, &n.icon_path),
+        settlement: n.settlement_title.clone(),
         settlement_level: if n.settlement_required_level > 0 {
             Some(n.settlement_required_level)
         } else {
@@ -1850,7 +1915,7 @@ fn map_barter_node(n: &stalzone_db::BarterTreeNode) -> UiBarterTreeNode {
         owned: n.owned,
         money,
         trade_coins,
-        children: n.children.iter().map(map_barter_node).collect(),
+        children: n.children.iter().map(|c| map_barter_node(store, c)).collect(),
     }
 }
 
@@ -1875,12 +1940,13 @@ pub fn calc_barter_tree(
             .map(|s| {
                 let cat = store
                     .get_item(&s.item_id)
-                    .map(|i| category_label_ru(&i.category).to_string())
-                    .unwrap_or_else(|| "Ресурсы".to_string());
+                    .map(|i| group_label(&i.group).to_string())
+                    .unwrap_or_default();
                 UiShoppingItem {
+                    rank: normalize_rank_short(&s.rank),
                     item_id: s.item_id,
-                    name: s.name_ru,
-                    icon_url: icon_url(&s.icon_path),
+                    name: s.name,
+                    icon_url: icon_url(store.meta().realm, &s.icon_path),
                     quantity: s.amount,
                     category: cat,
                 }
@@ -1890,12 +1956,12 @@ pub fn calc_barter_tree(
             .settlements_required
             .into_iter()
             .map(|sr| UiSettlementReq {
-                name: sr.title_ru,
+                name: sr.title,
                 level: sr.required_level,
             })
             .collect();
         Ok(UiBarterTreeResult {
-            root: map_barter_node(&res.tree),
+            root: map_barter_node(store, &res.tree),
             total_money: res.total_money,
             total_trade_coins: res.total_trade_coins,
             shopping_list,
@@ -1907,36 +1973,39 @@ pub fn calc_barter_tree(
 #[tauri::command]
 pub fn list_hideout_recipes(state: State<'_, AppState>) -> Result<Vec<UiHideoutRecipe>, String> {
     with_db(&state, |store| {
-        let list = db_list_hideout(store, None, None, 300);
+        let list = db_list_hideout(store, None, None, usize::MAX);
         Ok(list
             .into_iter()
-            .take(300)
             .map(|r| {
                 let first_res = r.results.first();
                 let res_name = first_res
-                    .map(|x| x.name_ru.clone())
-                    .unwrap_or_else(|| format!("Рецепт #{}", r.index));
+                    .map(|x| x.name.clone())
+                    .unwrap_or_else(|| trf!("Рецепт {}", "Recipe {}", "Рецепт {}", r.index));
+                let res_icon = first_res.map(|x| icon_url(store.meta().realm, &x.icon_path)).unwrap_or_default();
                 let res_qty = first_res.map(|x| x.amount).unwrap_or(1);
                 let lvl = r.required_perks.values().copied().max().unwrap_or(1);
                 UiHideoutRecipe {
                     id: format!("hideout_{}", r.index),
                     name: res_name.clone(),
                     station: if r.bench.is_empty() {
-                        r.category_ru
+                        r.category
                     } else {
                         r.bench
                     },
                     level: lvl,
                     result_item: res_name,
+                    result_rank: first_res.map(|x| normalize_rank_short(&x.rank)).unwrap_or_default(),
                     result_qty: res_qty,
                     energy_cost: r.energy,
-                    craft_time_sec: 60,
+                    icon_url: res_icon,
                     ingredients: r
                         .ingredients
                         .into_iter()
                         .map(|i| UiHideoutIngredient {
-                            name: i.name_ru,
+                            rank: normalize_rank_short(&i.rank),
+                            name: i.name,
                             quantity: i.amount,
+                            icon_url: icon_url(store.meta().realm, &i.icon_path),
                         })
                         .collect(),
                 }
@@ -2086,30 +2155,30 @@ pub fn calc_battlepass(params: HashMap<String, f64>) -> UiEconomyResult {
 
     UiEconomyResult {
         kind: "battlepass".to_string(),
-        headline_value: format!("{:.0} дн.", days_needed),
+        headline_value: trf!("{:.0} дн.", "{:.0} days", "{:.0} дн.", days_needed),
         headline_label: if on_track {
-            "Успеваете закрыть до конца сезона".to_string()
+            tr("Успеешь до конца сезона", "You will make it before the season ends", "Встигнеш до кінця сезону").to_string()
         } else {
-            "Нужно увеличить дневной фарм очков".to_string()
+            tr("Не успеешь: набирай больше очков в день", "Not enough: earn more points a day", "Не встигнеш: набирай більше очок на день").to_string()
         },
         rows: vec![
             UiEconomyRow {
-                label: "Осталось уровней".to_string(),
+                label: tr("Осталось уровней", "Levels left", "Залишилося рівнів").to_string(),
                 value: format!("{:.0}", levels_needed),
                 accent: None,
             },
             UiEconomyRow {
-                label: "Необходимо очков БП".to_string(),
-                value: format!("{:.0}", total_points),
+                label: tr("Нужно очков", "Points needed", "Потрібно очок").to_string(),
+                value: grouped(total_points),
                 accent: Some("gold".to_string()),
             },
             UiEconomyRow {
-                label: "Требуется очков в день".to_string(),
-                value: format!("{:.0}", total_points / days_left),
+                label: tr("Чтобы успеть, в день", "Per day to make it", "Щоб устигнути, на день").to_string(),
+                value: grouped((total_points / days_left).ceil()),
                 accent: Some(if on_track { "ok" } else { "danger" }.to_string()),
             },
             UiEconomyRow {
-                label: "Прогноз уровня за сезон".to_string(),
+                label: tr("Уровень к концу сезона", "Level by the season end", "Рівень на кінець сезону").to_string(),
                 value: format!("{:.0}", current_lvl + (daily_pts * days_left) / pts_per_lvl),
                 accent: Some("ok".to_string()),
             },
@@ -2135,22 +2204,27 @@ pub fn calc_arsenal(params: HashMap<String, f64>) -> UiEconomyResult {
 
     UiEconomyResult {
         kind: "arsenal".to_string(),
-        headline_value: format!("{:.0} руб.", total_cost),
-        headline_label: format!("Оценка затрат на {:.0} репутации Арсенала", rep_needed),
+        headline_value: format!("{} ₽", grouped(total_cost)),
+        headline_label: trf!(
+            "За {} репутации Арсенала",
+            "For {} Arsenal reputation",
+            "За {} репутації Арсеналу",
+            grouped(rep_needed)
+        ),
         rows: vec![
             UiEconomyRow {
-                label: "Нужно репутации".to_string(),
-                value: format!("{:.0}", rep_needed),
+                label: tr("Нужно репутации", "Reputation needed", "Потрібно репутації").to_string(),
+                value: grouped(rep_needed),
                 accent: None,
             },
             UiEconomyRow {
-                label: "Количество предметов".to_string(),
-                value: format!("{:.0} шт.", items_needed),
+                label: tr("Сдать предметов", "Items to hand in", "Здати предметів").to_string(),
+                value: grouped(items_needed),
                 accent: Some("gold".to_string()),
             },
             UiEconomyRow {
-                label: "Цена за 1 ед. репутации".to_string(),
-                value: format!("{:.1} руб.", rub_per_rep),
+                label: tr("Цена единицы репутации", "Price of one reputation point", "Ціна одиниці репутації").to_string(),
+                value: format!("{} ₽", grouped(rub_per_rep)),
                 accent: Some(if rub_per_rep <= 900.0 { "ok" } else { "danger" }.to_string()),
             },
         ],
@@ -2170,22 +2244,22 @@ pub fn calc_donate(params: HashMap<String, f64>) -> UiEconomyResult {
 
     UiEconomyResult {
         kind: "donate".to_string(),
-        headline_value: format!("{:.0} руб / 1 SC", rub_per_sc),
-        headline_label: "Чистый курс после комиссии аукциона".to_string(),
+        headline_value: format!("{} ₽", grouped(rub_per_sc)),
+        headline_label: tr("За 1 STALCOIN после комиссии", "For 1 STALCOIN after the fee", "За 1 STALCOIN після комісії").to_string(),
         rows: vec![
             UiEconomyRow {
-                label: "Выручка после комиссии".to_string(),
-                value: format!("{:.0} руб.", net_rub),
+                label: tr("Получишь", "You get", "Отримаєш").to_string(),
+                value: format!("{} ₽", grouped(net_rub)),
                 accent: Some("ok".to_string()),
             },
             UiEconomyRow {
-                label: "Комиссия аукциона".to_string(),
-                value: format!("{:.0} руб. ({:.1}%)", auction_price - net_rub, tax_pct),
+                label: tr("Комиссия аукциона", "Auction fee", "Комісія аукціону").to_string(),
+                value: format!("{} ₽", grouped(auction_price - net_rub)),
                 accent: Some("danger".to_string()),
             },
             UiEconomyRow {
-                label: "За 1 000 SC".to_string(),
-                value: format!("{:.0} руб.", rub_per_sc * 1000.0),
+                label: tr("За 1 000 SC", "For 1,000 SC", "За 1 000 SC").to_string(),
+                value: format!("{} ₽", grouped(rub_per_sc * 1000.0)),
                 accent: Some("gold".to_string()),
             },
         ],
@@ -2234,19 +2308,24 @@ pub fn delete_tier_list(state: State<'_, AppState>, id: String) -> Result<bool, 
     Ok(list.len() < before)
 }
 
+/// EXBO API key and the region to ask: the given one or the server from settings.
+fn api_access(state: &AppState, region: Option<String>) -> (String, String) {
+    let cfg = state.config.lock().unwrap();
+    (cfg.exbo_api_token.clone(), region.unwrap_or_else(|| cfg.server.clone()))
+}
+
 #[tauri::command]
 pub async fn exbo_api_auction(
     state: State<'_, AppState>,
     item_id: String,
     region: Option<String>,
 ) -> Result<UiExboAuctionResult, String> {
-    let token = state.config.lock().unwrap().exbo_api_token.clone();
-    let reg = region.unwrap_or_else(|| "ru".to_string());
+    let (token, reg) = api_access(&state, region);
     let item_name = state
         .db
         .read()
         .ok()
-        .and_then(|g| g.as_ref().and_then(|s| s.get_item(&item_id).map(|i| i.name_ru.clone())))
+        .and_then(|g| g.as_ref().and_then(|s| s.get_item(&item_id).map(|i| i.name.clone())))
         .unwrap_or_else(|| item_id.clone());
 
     tauri::async_runtime::spawn_blocking(move || match fetch_auction(&reg, &item_id, &token, 20) {
@@ -2286,8 +2365,7 @@ pub async fn exbo_api_character(
     name: String,
     region: Option<String>,
 ) -> Result<UiExboCharacterResult, String> {
-    let token = state.config.lock().unwrap().exbo_api_token.clone();
-    let reg = region.unwrap_or_else(|| "ru".to_string());
+    let (token, reg) = api_access(&state, region);
 
     tauri::async_runtime::spawn_blocking(move || match fetch_character(&reg, &name, &token) {
         CharacterResponse::NeedsApiToken { message } => UiExboCharacterResult {
@@ -2333,7 +2411,7 @@ pub async fn exbo_api_character(
                 profile: Some(UiCharacterProfile {
                     name,
                     faction: alliance.unwrap_or_else(|| "—".to_string()),
-                    clan: clan_name.unwrap_or_else(|| "Без клана".to_string()),
+                    clan: clan_name.unwrap_or_else(|| tr("Без клана", "No clan", "Без клану").to_string()),
                     playtime_hours,
                     kd,
                     kills,
@@ -2357,7 +2435,8 @@ pub fn map_get_state(app: AppHandle, state: State<'_, AppState>) -> MapOverlaySt
     get_map_state(&app, &cfg, &state.map_tracker)
 }
 
-#[tauri::command]
+// Off the main thread: building a WebView2 window inside a synchronous command can deadlock.
+#[tauri::command(async)]
 pub fn map_toggle(app: AppHandle, state: State<'_, AppState>) -> Result<MapOverlayState, String> {
     let cfg = state.config.lock().unwrap().clone();
     toggle_map_overlay(&app, &cfg, &state.paths.web_profile_dir, &state.map_tracker, None)
@@ -2439,4 +2518,54 @@ pub fn map_set_url(
 pub fn map_unload_engine(app: AppHandle, state: State<'_, AppState>) -> MapOverlayState {
     let cfg = state.config.lock().unwrap().clone();
     unload_map_engine(&app, &cfg, &state.map_tracker)
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+
+    #[test]
+    fn numbers_are_grouped_by_thousands() {
+        assert_eq!(grouped(0.0), "0");
+        assert_eq!(grouped(950.4), "950");
+        assert_eq!(grouped(1_840_000.0), "1\u{a0}840\u{a0}000");
+        assert_eq!(grouped(-12_500.0), "-12\u{a0}500");
+    }
+
+    #[test]
+    fn every_opened_cell_counts_as_one_drop() {
+        let mv = |bg: &str, border: &str| snowman_core::MoveTrace {
+            step: 0,
+            cell: 0,
+            bg: bg.to_string(),
+            border: border.to_string(),
+            prob_before: 0.0,
+            was_solver_best: false,
+        };
+        let tracked = vec![
+            mv("gray", "gray"),
+            mv("gray", "yellow"),
+            mv("yellow", "gray"),
+            mv("yellow", "gray"),
+            mv("gray", "gray"),
+            mv("yellow", "gray"),
+            mv("yellow", "gray"),
+        ];
+        let drops = count_drops([(7, tracked.as_slice()), (10, &[][..])].into_iter());
+        assert_eq!(
+            drops,
+            UiDropStats { total: 17, yellow: 8, green: 1, blue: 2, unknown: 6 }
+        );
+    }
+
+    #[test]
+    fn verdict_names_cells_only_when_the_skew_is_real() {
+        let mut z = vec![0.0; 30];
+        z[8] = 4.0; // third column, second row
+        z[0] = 3.0;
+        z[29] = 2.0;
+        assert!(pattern_verdict(10, 0.001, &z).contains("мало карт"));
+        assert!(pattern_verdict(60, 0.4, &z).contains("случайно"));
+        assert_eq!(pattern_verdict(60, 0.01, &z), "Чаще всего призы в C2, A1, F5.");
+    }
 }

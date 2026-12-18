@@ -1,456 +1,428 @@
-import { useEffect, useState } from 'react';
-import { AlertTriangle, Columns, Plus, Save, Shield, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Biohazard,
+  Brain,
+  Flame,
+  Plus,
+  Radiation,
+  Save,
+  Scale,
+  Snowflake,
+  Trash2,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
+import { ItemIcon } from '../components/ItemIcon';
+import { ItemPickerModal, ItemSlot } from '../components/ItemPicker';
+import { attempt, ConfirmButton, fmt, Kpi, Modal, NumberField, plural, signed, Slider, toast } from '../components/ui';
+import { t } from '../lib/i18n';
 import { api } from '../lib/ipc';
-import type { ArtifactSlotInput, BuildCalcResult, BuildInput, ItemSummary, SavedBuild } from '../types/ipc';
+import { artifactQuality, MAX_QUALITY, MIN_QUALITY } from '../lib/quality';
+import type {
+  ArtifactSlotInput,
+  BuildCalcResult,
+  BuildInput,
+  ContaminationMetric,
+  ItemSummary,
+  SavedBuild,
+} from '../types/ipc';
+
+const DRAFT_KEY = 'stalzone.build.draft';
+const EMPTY_BUILD: BuildInput = { armor_id: null, armor_upgrade: 15, container_id: null, artifacts: [] };
+
+const CONTAMINATION: Record<ContaminationMetric['key'], { icon: LucideIcon; label: string }> = {
+  radiation: { icon: Radiation, label: t('Радиация') },
+  bio: { icon: Biohazard, label: t('Биозаражение') },
+  psy: { icon: Brain, label: t('Пси-излучение') },
+  thermal: { icon: Flame, label: t('Температура') },
+  frost: { icon: Snowflake, label: t('Холод') },
+};
+
+const COMPARE_ROWS: Array<[string, keyof BuildCalcResult, string]> = [
+  [t('Приведённое здоровье'), 'ehp', ''],
+  [t('Пулестойкость'), 'bullet_resistance', ''],
+  [t('Живучесть'), 'vitality', '%'],
+  [t('Скорость'), 'speed_pct', '%'],
+  [t('Лечение'), 'healing_effectiveness', '%'],
+  [t('Выносливость'), 'stamina_regen', '%'],
+  [t('Переносимый вес'), 'carry_weight', t(' кг')],
+];
+
+function loadDraft(): { name: string; input: BuildInput } | null {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function CompareModal({ builds, onClose }: { builds: SavedBuild[]; onClose: () => void }) {
+  const [ids, setIds] = useState([builds[0].id, builds[1].id]);
+  const [results, setResults] = useState<Array<BuildCalcResult | undefined>>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all(
+      ids.map((id) => {
+        const b = builds.find((x) => x.id === id);
+        return b ? attempt(() => api.calcBuild(b.input)) : undefined;
+      }),
+    ).then((r) => !cancelled && setResults(r));
+    return () => {
+      cancelled = true;
+    };
+  }, [ids, builds]);
+
+  const [a, b] = results;
+  return (
+    <Modal title={t('Сравнение сборок')} width={680} onClose={onClose}>
+      <table className="pda-table">
+        <thead>
+          <tr>
+            <th />
+            {ids.map((id, i) => (
+              <th key={i} style={{ textAlign: 'right' }}>
+                <select
+                  className="pda-select"
+                  style={{ maxWidth: 210 }}
+                  value={id}
+                  onChange={(e) => setIds(ids.map((x, k) => (k === i ? e.target.value : x)))}
+                >
+                  {builds.map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
+                </select>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {a &&
+            b &&
+            COMPARE_ROWS.map(([label, key, unit]) => {
+              const [va, vb] = [a[key] as number, b[key] as number];
+              const cell = (v: number, other: number) => (
+                <td
+                  style={{
+                    textAlign: 'right',
+                    fontWeight: v - other > 0.05 ? 700 : 450,
+                    color: v - other > 0.05 ? 'var(--ok)' : undefined,
+                  }}
+                >
+                  {fmt(v, 1)}
+                  {unit}
+                </td>
+              );
+              return (
+                <tr key={key}>
+                  <td className="muted">{label}</td>
+                  {cell(va, vb)}
+                  {cell(vb, va)}
+                </tr>
+              );
+            })}
+        </tbody>
+      </table>
+    </Modal>
+  );
+}
 
 export function BuildsPage() {
-  const [tab, setTab] = useState<'editor' | 'compare'>('editor');
-  const [armors, setArmors] = useState<ItemSummary[]>([]);
-  const [containers, setContainers] = useState<ItemSummary[]>([]);
-  const [artefacts, setArtefacts] = useState<ItemSummary[]>([]);
+  const [known, setKnown] = useState<Record<string, ItemSummary>>({});
   const [saved, setSaved] = useState<SavedBuild[]>([]);
-
-  const [buildName, setBuildName] = useState('Центурион · ПВП Жир');
-  const [input, setInput] = useState<BuildInput>({
-    armor_id: 'a_centurion',
-    armor_upgrade: 15,
-    container_id: 'c_berloga6',
-    artifacts: [
-      { item_id: 'art_atom', quality_pct: 128, upgrade: 15 },
-      { item_id: 'art_prism', quality_pct: 132, upgrade: 15 },
-      { item_id: 'art_prism', quality_pct: 124, upgrade: 15 },
-      { item_id: 'art_shard', quality_pct: 130, upgrade: 15 },
-      { item_id: 'art_shard', quality_pct: 125, upgrade: 15 },
-      { item_id: 'art_sun', quality_pct: 122, upgrade: 15 },
-    ],
-  });
+  const [name, setName] = useState('');
+  const [input, setInput] = useState<BuildInput>(EMPTY_BUILD);
+  const [ready, setReady] = useState(false);
   const [result, setResult] = useState<BuildCalcResult | null>(null);
-  const [notice, setNotice] = useState('');
-
-  // Side-by-side compare state
-  const [cmpA, setCmpA] = useState<string>('');
-  const [cmpB, setCmpB] = useState<string>('');
-  const [resA, setResA] = useState<BuildCalcResult | null>(null);
-  const [resB, setResB] = useState<BuildCalcResult | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [comparing, setComparing] = useState(false);
 
   useEffect(() => {
     Promise.all([
-      api.dbSearchItems('', 'armor', undefined, 80),
-      api.dbSearchItems('', 'containers', undefined, 40),
-      api.dbSearchItems('', 'artefact', undefined, 150),
-      api.listSavedBuilds(),
-    ]).then(([arm, cnt, art, sv]) => {
-      setArmors(arm);
-      setContainers(cnt);
-      setArtefacts(art);
-      setSaved(sv);
-      if (sv.length > 0) setCmpA(sv[0].id);
-      if (sv.length > 1) setCmpB(sv[1].id);
+      attempt(() => api.dbSearchItems('', 'armor', undefined, 500)),
+      attempt(() => api.dbSearchItems('', 'containers', undefined, 200)),
+      attempt(() => api.dbSearchItems('', 'artefact', undefined, 500)),
+      attempt(() => api.listSavedBuilds()),
+    ]).then(([armor = [], containers = [], artefacts = [], builds = []]) => {
+      const all = Object.fromEntries([...armor, ...containers, ...artefacts].map((i) => [i.id, i]));
+      setKnown(all);
+      setSaved(builds);
+
+      const draft = loadDraft() ?? (builds[0] ? { name: builds[0].name, input: builds[0].input } : null);
+      if (draft) {
+        // Items can disappear from the base after an update.
+        const keep = (id?: string | null) => (id && all[id] ? id : null);
+        setName(draft.name);
+        setInput({
+          ...draft.input,
+          armor_id: keep(draft.input.armor_id),
+          container_id: keep(draft.input.container_id),
+          artifacts: draft.input.artifacts.filter((s) => all[s.item_id]),
+        });
+      }
+      setReady(true);
     });
   }, []);
 
   useEffect(() => {
-    api.calcBuild(input).then(setResult);
-  }, [input]);
+    if (!ready) return;
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ name, input }));
+    let cancelled = false;
+    attempt(() => api.calcBuild(input)).then((r) => !cancelled && r && setResult(r));
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, name, input]);
 
-  useEffect(() => {
-    const ba = saved.find((b) => b.id === cmpA);
-    const bb = saved.find((b) => b.id === cmpB);
-    if (ba) api.calcBuild(ba.input).then(setResA);
-    if (bb) api.calcBuild(bb.input).then(setResB);
-  }, [cmpA, cmpB, saved]);
+  const slots = result?.container_slots ?? 0;
+  const overflow = input.artifacts.length > slots;
+  const updateSlot = (idx: number, patch: Partial<ArtifactSlotInput>) =>
+    setInput((prev) => ({ ...prev, artifacts: prev.artifacts.map((a, i) => (i === idx ? { ...a, ...patch } : a)) }));
 
-  const updateSlot = (idx: number, patch: Partial<ArtifactSlotInput>) => {
-    setInput((prev) => ({
-      ...prev,
-      artifacts: prev.artifacts.map((a, i) => (i === idx ? { ...a, ...patch } : a)),
-    }));
-  };
-
-  const addSlot = () => {
-    const maxSlots = result?.container_slots ?? 6;
-    if (input.artifacts.length >= maxSlots) return;
-    const firstArt = artefacts[0]?.id ?? 'art_prism';
-    setInput((prev) => ({
-      ...prev,
-      artifacts: [...prev.artifacts, { item_id: firstArt, quality_pct: 120, upgrade: 15 }],
-    }));
-  };
-
-  const removeSlot = (idx: number) => {
-    setInput((prev) => ({
-      ...prev,
-      artifacts: prev.artifacts.filter((_, i) => i !== idx),
-    }));
-  };
-
-  const handleSave = async () => {
-    const item = await api.saveBuild(buildName, input);
+  const save = async () => {
+    const item = await attempt(() => api.saveBuild(name, input));
+    if (!item) return;
     setSaved((prev) => [item, ...prev]);
-    setNotice(`Сборка «${item.name}» сохранена`);
+    setName(item.name);
+    toast(t('Сохранено: {0}', item.name));
   };
+
+  const armor = input.armor_id ? (known[input.armor_id] ?? null) : null;
+  const container = input.container_id ? (known[input.container_id] ?? null) : null;
+  const emptySlots = useMemo(() => Math.max(0, slots - input.artifacts.length), [slots, input.artifacts.length]);
 
   return (
-    <div className="stack">
-      <div className="row-between">
-        <div className="pda-tabs">
-          <button className={`pda-tab ${tab === 'editor' ? 'active' : ''}`} onClick={() => setTab('editor')}>
-            Конструктор сборки
-          </button>
-          <button className={`pda-tab ${tab === 'compare' ? 'active' : ''}`} onClick={() => setTab('compare')}>
-            <Columns size={13} strokeWidth={1.6} style={{ marginRight: 5, verticalAlign: -2 }} />
-            Сравнение сборок ({saved.length})
-          </button>
+    <div className="split-main-side">
+      <div className="stack">
+        <div className="pda-panel stack">
+          <div className="grid-2">
+            <div className="stack" style={{ gap: 12 }}>
+              <ItemSlot
+                title={t('Броня')}
+                category="armor"
+                allowNone={t('Без брони')}
+                emptyLabel={t('Выбрать броню')}
+                value={armor}
+                sub={armor ? `+${input.armor_upgrade}` : undefined}
+                size={96}
+                onPick={(i) => setInput({ ...input, armor_id: i?.id ?? null })}
+              />
+              {armor && (
+                <Slider
+                  label={t('Заточка')}
+                  min={0}
+                  max={15}
+                  value={input.armor_upgrade}
+                  format={(v) => `+${v}`}
+                  onChange={(v) => setInput({ ...input, armor_upgrade: v })}
+                />
+              )}
+            </div>
+            <ItemSlot
+              title={t('Контейнер')}
+              category="containers"
+              allowNone={t('Без контейнера')}
+              emptyLabel={t('Выбрать контейнер')}
+              value={container}
+              sub={container && result ? t('{0} · защита {1}%', plural(slots, 'ячейка', 'ячейки', 'ячеек'), fmt(result.container_inner_protection)) : undefined}
+              size={96}
+              onPick={(i) => setInput({ ...input, container_id: i?.id ?? null })}
+            />
+          </div>
         </div>
 
-        <div className="row">
-          {notice && <span className="pda-tag ok">{notice}</span>}
-          <input
-            className="pda-input"
-            style={{ width: 210 }}
-            value={buildName}
-            onChange={(e) => setBuildName(e.target.value)}
-            placeholder="Название сборки..."
-          />
-          <button className="pda-btn primary" onClick={handleSave}>
-            <Save size={13} strokeWidth={1.7} />
-            Сохранить
-          </button>
-        </div>
-      </div>
-
-      {tab === 'editor' ? (
-        <div className="split-main-side">
-          {/* Left: Gear & Artifact Slots */}
-          <div className="stack">
-            <div className="pda-panel stack">
-              <div className="pda-panel-header" style={{ marginBottom: 4 }}>
-                <span className="pda-panel-title">
-                  <Shield size={14} strokeWidth={1.6} style={{ color: 'var(--accent)' }} />
-                  Броня и Контейнер
-                </span>
-                {result && (
-                  <span className="pda-tag accent mono">
-                    {result.container_slots} слот. · эфф. {result.container_effectiveness}% · защ. {result.container_inner_protection}%
-                  </span>
-                )}
-              </div>
-
-              <div className="grid-2">
-                <div>
-                  <label className="pda-label">Бронекостюм</label>
-                  <select
-                    className="pda-select"
-                    style={{ width: '100%' }}
-                    value={input.armor_id ?? ''}
-                    onChange={(e) => setInput({ ...input, armor_id: e.target.value || null })}
-                  >
-                    <option value="">Без брони</option>
-                    {armors.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="pda-label">Заточка брони: +{input.armor_upgrade}</label>
-                  <input
-                    type="range"
-                    min={0}
-                    max={15}
-                    value={input.armor_upgrade}
-                    onChange={(e) => setInput({ ...input, armor_upgrade: Number(e.target.value) })}
-                    style={{ width: '100%', accentColor: 'var(--gold)' }}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="pda-label">Контейнер</label>
-                <select
-                  className="pda-select"
-                  style={{ width: '100%' }}
-                  value={input.container_id ?? ''}
-                  onChange={(e) => setInput({ ...input, container_id: e.target.value || null })}
-                >
-                  <option value="">Без контейнера</option>
-                  {containers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.primary_metric})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="pda-panel stack">
-              <div className="pda-panel-header" style={{ marginBottom: 4 }}>
-                <span className="pda-panel-title">
-                  Артефакты ({input.artifacts.length} / {result?.container_slots ?? 6})
-                </span>
-                <button
-                  className="pda-btn sm accent"
-                  disabled={input.artifacts.length >= (result?.container_slots ?? 6)}
-                  onClick={addSlot}
-                >
-                  <Plus size={13} strokeWidth={1.7} />
-                  Добавить слот
-                </button>
-              </div>
-
-              <div className="stack" style={{ gap: 7 }}>
-                {input.artifacts.map((slot, idx) => (
-                  <div
-                    key={idx}
-                    className="row"
-                    style={{
-                      padding: '8px 10px',
-                      background: 'var(--bg)',
-                      border: '1px solid var(--border)',
-                      borderRadius: 'var(--radius)',
-                    }}
-                  >
-                    <span className="mono" style={{ width: 20, color: 'var(--text-dim)' }}>
-                      #{idx + 1}
-                    </span>
-                    <select
-                      className="pda-select"
-                      style={{ flex: 1, minWidth: 140 }}
-                      value={slot.item_id}
-                      onChange={(e) => updateSlot(idx, { item_id: e.target.value })}
-                    >
-                      {artefacts.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                        </option>
-                      ))}
-                    </select>
-                    <div className="row" style={{ gap: 4 }}>
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Кач.%</span>
-                      <input
-                        type="number"
-                        min={50}
-                        max={150}
-                        className="pda-input mono"
-                        style={{ width: 64 }}
-                        value={slot.quality_pct}
-                        onChange={(e) => updateSlot(idx, { quality_pct: Math.min(150, Math.max(0, Number(e.target.value))) })}
-                      />
-                    </div>
-                    <div className="row" style={{ gap: 4 }}>
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Зат.</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={15}
-                        className="pda-input mono"
-                        style={{ width: 54 }}
-                        value={slot.upgrade}
-                        onChange={(e) => updateSlot(idx, { upgrade: Math.min(15, Math.max(0, Number(e.target.value))) })}
-                      />
-                    </div>
-                    <button className="pda-btn icon-only sm danger" onClick={() => removeSlot(idx)}>
-                      <Trash2 size={12} strokeWidth={1.6} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Saved Builds Library */}
-            <div className="pda-panel stack">
-              <div className="pda-panel-header" style={{ marginBottom: 4 }}>
-                <span className="pda-panel-title">Сохранённые сборки ({saved.length})</span>
-              </div>
-              <div className="stack" style={{ gap: 6 }}>
-                {saved.map((b) => (
-                  <div
-                    key={b.id}
-                    className="row-between"
-                    style={{ padding: '7px 10px', background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 'var(--radius)' }}
-                  >
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 12.5 }}>{b.name}</div>
-                      <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        EHP {b.summary_ehp?.toFixed(1) ?? '—'} · Пул. {b.summary_br?.toFixed(1) ?? '—'} · Скор. {b.summary_speed?.toFixed(1) ?? '—'}%
-                      </div>
-                    </div>
-                    <div className="row">
-                      <button
-                        className="pda-btn sm"
-                        onClick={() => {
-                          setInput(b.input);
-                          setBuildName(b.name);
-                        }}
-                      >
-                        Загрузить
-                      </button>
-                      <button
-                        className="pda-btn icon-only sm danger"
-                        onClick={async () => {
-                          await api.deleteBuild(b.id);
-                          setSaved((prev) => prev.filter((x) => x.id !== b.id));
-                        }}
-                      >
-                        <Trash2 size={12} strokeWidth={1.6} />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+        <div className="pda-panel stack">
+          <div className="pda-panel-header">
+            <span className="pda-panel-title">{t('Артефакты')}</span>
+            {container && (
+              <span className={overflow ? 'pda-tag danger' : 'small dim'}>
+                {t('{0} из {1}', input.artifacts.length, slots)}
+              </span>
+            )}
           </div>
 
-          {/* Right: Live EHP & 5 Contaminations */}
-          {result && (
-            <div className="stack">
-              <div className="pda-kpi-grid" style={{ gridTemplateColumns: 'repeat(2, 1fr)' }}>
-                <div className="pda-kpi">
-                  <div className="pda-kpi-label">Приведённое ХП (EHP)</div>
-                  <div className="pda-kpi-value" style={{ color: 'var(--gold-bright)' }}>
-                    {result.ehp.toFixed(1)}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(176px, 1fr))', gap: 12 }}>
+            {input.artifacts.map((slot, idx) => {
+              const art = known[slot.item_id];
+              const quality = artifactQuality(slot.quality_pct);
+              return (
+                <div
+                  key={idx}
+                  className="stack"
+                  style={{ position: 'relative', gap: 10, padding: 12, background: 'var(--surface-2)', borderRadius: 14 }}
+                >
+                  <button
+                    className="pda-btn ghost icon-only sm"
+                    style={{ position: 'absolute', top: 6, right: 6 }}
+                    title={t('Убрать')}
+                    onClick={() => setInput({ ...input, artifacts: input.artifacts.filter((_, i) => i !== idx) })}
+                  >
+                    <X size={16} />
+                  </button>
+                  <div style={{ display: 'grid', justifyItems: 'center', gap: 8, textAlign: 'center' }}>
+                    <ItemIcon src={art?.icon_url} category="artefact" rank={quality.rank} size={92} />
+                    <span style={{ maxWidth: '100%' }}>
+                      <b className={`ellipsis rank-${quality.rank}`} style={{ display: 'block' }}>
+                        {art?.name ?? slot.item_id}
+                      </b>
+                      <span className="small dim">{quality.label}</span>
+                    </span>
                   </div>
-                  <div className="pda-kpi-sub mono">Живучесть: {result.vitality.toFixed(1)}%</div>
+                  <NumberField inline width={108} label={t('Качество')} min={MIN_QUALITY} max={MAX_QUALITY} value={slot.quality_pct} onChange={(v) => updateSlot(idx, { quality_pct: v })} />
+                  <NumberField inline width={108} label={t('Заточка')} min={0} max={15} value={slot.upgrade} onChange={(v) => updateSlot(idx, { upgrade: v })} />
                 </div>
-                <div className="pda-kpi">
-                  <div className="pda-kpi-label">Пулестойкость</div>
-                  <div className="pda-kpi-value" style={{ color: 'var(--accent)' }}>
-                    {result.bullet_resistance.toFixed(1)}
-                  </div>
-                  <div className="pda-kpi-sub mono">Скорость: {result.speed_pct.toFixed(1)}%</div>
-                </div>
-                <div className="pda-kpi">
-                  <div className="pda-kpi-label">Эффективность лечения</div>
-                  <div className="pda-kpi-value">{result.healing_effectiveness.toFixed(1)}%</div>
-                  <div className="pda-kpi-sub mono">Выносливость: +{result.stamina_regen.toFixed(1)}%</div>
-                </div>
-                <div className="pda-kpi">
-                  <div className="pda-kpi-label">Переносимый вес</div>
-                  <div className="pda-kpi-value">+{result.carry_weight.toFixed(1)} кг</div>
-                  <div className="pda-kpi-sub mono">Слотов занято: {input.artifacts.length}/{result.container_slots}</div>
-                </div>
-              </div>
+              );
+            })}
+            {emptySlots > 0 && (
+              <button className="slot-button slot-empty" style={{ minHeight: 150, flexDirection: 'column', gap: 8 }} onClick={() => setAdding(true)}>
+                <Plus size={26} />
+                {t('Ещё {0}', emptySlots)}
+              </button>
+            )}
+          </div>
+          {!container && <div className="dim">{t('Сначала выбери контейнер: от него зависит число артефактов.')}</div>}
+        </div>
 
-              {result.warnings.length > 0 && (
-                <div className="pda-panel stack" style={{ borderColor: 'rgba(200, 75, 75, 0.5)', background: 'var(--danger-dim)', gap: 5 }}>
-                  {result.warnings.map((w, i) => (
-                    <div key={i} className="row" style={{ fontSize: 12, color: '#f0a6a6' }}>
-                      <AlertTriangle size={14} strokeWidth={1.7} />
-                      <span>{w}</span>
-                    </div>
-                  ))}
-                </div>
+        {saved.length > 0 && (
+          <div className="pda-panel stack">
+            <div className="pda-panel-header">
+              <span className="pda-panel-title">{t('Сохранённые')}</span>
+              {saved.length > 1 && (
+                <button className="pda-btn ghost sm" onClick={() => setComparing(true)}>
+                  <Scale size={15} />
+                  {t('Сравнить')}
+                </button>
               )}
+            </div>
+            <div className="stack tight">
+              {saved.map((b) => {
+                const gear = [b.input.armor_id, b.input.container_id].flatMap((id) => (id && known[id] ? [known[id]] : []));
+                return (
+                  <div
+                    key={b.id}
+                    className="tile clickable"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      setInput(b.input);
+                      setName(b.name);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && e.target === e.currentTarget) {
+                        setInput(b.input);
+                        setName(b.name);
+                      }
+                    }}
+                  >
+                    {gear.map((g) => (
+                      <ItemIcon key={g.id} src={g.icon_url} category={g.category} rank={g.rank} size={48} />
+                    ))}
+                    <span className="grow">
+                      <b>{b.name}</b>
+                      <span className="small dim" style={{ display: 'block' }}>
+                        {t('Здоровье {0} · пулестойкость {1}', fmt(b.summary_ehp ?? 0), fmt(b.summary_br ?? 0))}
+                      </span>
+                    </span>
+                    <ConfirmButton
+                      icon={Trash2}
+                      className="sm"
+                      onConfirm={async () => {
+                        await attempt(() => api.deleteBuild(b.id));
+                        setSaved((prev) => prev.filter((x) => x.id !== b.id));
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
 
-              <div className="pda-panel stack">
-                <div className="pda-panel-header" style={{ marginBottom: 4 }}>
-                  <span className="pda-panel-title">Баланс 5 заражений (с учётом внутр. защиты)</span>
-                </div>
-                {result.contaminations.map((c) => {
-                  const ratio = Math.min(100, Math.max(0, ((c.value + 1.5) / 3.0) * 100));
-                  return (
-                    <div key={c.key} className="stack" style={{ gap: 4 }}>
-                      <div className="row-between" style={{ fontSize: 12 }}>
-                        <span>{c.label}</span>
-                        <span
-                          className="mono"
-                          style={{
-                            fontWeight: 700,
-                            color: c.overloaded ? 'var(--danger)' : c.value <= 0 ? 'var(--ok)' : 'var(--text)',
-                          }}
-                        >
-                          {c.value > 0 ? `+${c.value.toFixed(2)}` : c.value.toFixed(2)} / порог {c.threshold.toFixed(2)}
-                        </span>
+      <div className="stack" style={{ position: 'sticky', top: 0 }}>
+        <div className="row nowrap">
+          <input
+            className="pda-input grow"
+            style={{ background: 'var(--surface)' }}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={t('Название сборки')}
+          />
+          <button className="pda-btn primary" onClick={save}>
+            <Save size={16} />
+            {t('Сохранить')}
+          </button>
+        </div>
+
+        {result && (
+          <>
+            <div className="grid-2" style={{ gap: 12, gridTemplateColumns: '1fr 1fr' }}>
+              <Kpi label={t('Здоровье с защитой')} value={fmt(result.ehp)} tone="accent" sub={t('здоровье {0}', fmt(result.hp))} />
+              <Kpi label={t('Пулестойкость')} value={fmt(result.bullet_resistance)} sub={t('живучесть {0}%', signed(result.vitality))} />
+              <Kpi label={t('Скорость')} value={`${signed(result.speed_pct)}%`} sub={t('выносливость {0}%', signed(result.stamina_regen))} />
+              <Kpi label={t('Лечение')} value={`${signed(result.healing_effectiveness)}%`} sub={t('вес {0} кг', signed(result.carry_weight))} />
+            </div>
+
+            {overflow && (
+              <div className="notice danger">
+                <AlertTriangle size={20} />
+                {t('Артефактов больше, чем ячеек в контейнере.')}
+              </div>
+            )}
+
+            <div className="pda-panel stack" style={{ gap: 14 }}>
+              <span className="pda-panel-title">{t('Заражение')}</span>
+              {result.contaminations.map((c) => {
+                const { icon: Icon, label } = CONTAMINATION[c.key];
+                const color = c.overloaded ? 'var(--danger)' : c.value <= 0 ? 'var(--ok)' : 'var(--gold)';
+                return (
+                  <div key={c.key} className="row nowrap" style={{ gap: 12 }}>
+                    <Icon size={22} strokeWidth={1.7} color={color} />
+                    <div className="grow">
+                      <div className="row-between" style={{ marginBottom: 5 }}>
+                        <span className="small muted">{label}</span>
+                        <b className="mono small" style={{ color }}>
+                          {c.overloaded ? t('выше порога {0}: ', fmt(c.threshold, 1)) : ''}
+                          {signed(c.value, 2)}
+                        </b>
                       </div>
                       <div className="pda-bar-track">
                         <div
                           className="pda-bar-fill"
                           style={{
-                            width: `${ratio}%`,
-                            background: c.overloaded ? 'var(--danger)' : c.value <= 0 ? 'var(--ok)' : 'var(--gold)',
+                            width: `${Math.min(100, Math.max(0, (c.value / Math.max(0.01, c.threshold)) * 100))}%`,
+                            background: color,
                           }}
                         />
                       </div>
                     </div>
-                  );
-                })}
-              </div>
+                  </div>
+                );
+              })}
             </div>
-          )}
-        </div>
-      ) : (
-        <div className="pda-panel stack">
-          <div className="grid-2">
-            <div>
-              <label className="pda-label">Сборка A</label>
-              <select className="pda-select" style={{ width: '100%' }} value={cmpA} onChange={(e) => setCmpA(e.target.value)}>
-                {saved.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="pda-label">Сборка B</label>
-              <select className="pda-select" style={{ width: '100%' }} value={cmpB} onChange={(e) => setCmpB(e.target.value)}>
-                {saved.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+          </>
+        )}
+      </div>
 
-          {resA && resB && (
-            <div className="pda-table-wrap">
-              <table className="pda-table">
-                <thead>
-                  <tr>
-                    <th>Показатель</th>
-                    <th>Сборка A</th>
-                    <th>Сборка B</th>
-                    <th>Дельта (A - B)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(
-                    [
-                      ['Приведённое ХП (EHP)', resA.ehp, resB.ehp, ''],
-                      ['Пулестойкость', resA.bullet_resistance, resB.bullet_resistance, ''],
-                      ['Живучесть', resA.vitality, resB.vitality, '%'],
-                      ['Скорость передвижения', resA.speed_pct, resB.speed_pct, '%'],
-                      ['Эффективность лечения', resA.healing_effectiveness, resB.healing_effectiveness, '%'],
-                      ['Переносимый вес', resA.carry_weight, resB.carry_weight, ' кг'],
-                    ] as Array<[string, number, number, string]>
-                  ).map(([label, a, b, unit]) => {
-                    const diff = a - b;
-                    return (
-                      <tr key={label}>
-                        <td style={{ color: 'var(--text-muted)' }}>{label}</td>
-                        <td className="mono">{a.toFixed(1)}{unit}</td>
-                        <td className="mono">{b.toFixed(1)}{unit}</td>
-                        <td
-                          className="mono"
-                          style={{
-                            fontWeight: 700,
-                            color: diff > 0.05 ? 'var(--ok)' : diff < -0.05 ? 'var(--danger)' : 'var(--text-muted)',
-                          }}
-                        >
-                          {diff > 0 ? `+${diff.toFixed(1)}` : diff.toFixed(1)}
-                          {unit}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+      {adding && (
+        <ItemPickerModal
+          title={t('Артефакт')}
+          category="artefact"
+          onClose={() => setAdding(false)}
+          onPick={(i) => {
+            if (!i) return;
+            setInput((prev) => ({
+              ...prev,
+              artifacts: [...prev.artifacts, { item_id: i.id, quality_pct: 120, upgrade: 15 }],
+            }));
+          }}
+        />
       )}
+      {comparing && <CompareModal builds={saved} onClose={() => setComparing(false)} />}
     </div>
   );
 }

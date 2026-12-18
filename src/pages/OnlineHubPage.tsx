@@ -1,241 +1,195 @@
 import { useState } from 'react';
-import { ExternalLink, Globe, KeyRound, Search, ShoppingBag, UserSearch } from 'lucide-react';
+import {
+  ArrowUpRight,
+  BookOpen,
+  Gavel,
+  Map,
+  Search,
+  Shield,
+  Ticket,
+  UserSearch,
+  Users,
+  type LucideIcon,
+} from 'lucide-react';
+import { ItemSlot, type PickerItem } from '../components/ItemPicker';
+import { attempt, Empty, fmt, Tabs } from '../components/ui';
+import { currentLanguage, t } from '../lib/i18n';
 import { api } from '../lib/ipc';
-import type { ExboApiAuctionResult, ExboApiCharacterResult, RouteId } from '../types/ipc';
+import type { ExboApiAuctionResult, ExboApiCharacterResult, RouteId, Server } from '../types/ipc';
 
 interface OnlineHubPageProps {
   hasApiToken: boolean;
+  server: Server;
   onNavigate: (route: RouteId) => void;
 }
 
-const WIKI_SECTIONS = [
-  {
-    title: 'Промокоды STALZONE',
-    desc: 'Актуальные промокоды на кейсы, расходники и премиум с быстрой проверкой срока действия.',
-    url: 'https://stalzone.wiki/promocodes',
-    tag: 'Комьюнити',
-  },
-  {
-    title: 'Гайды и прохождения',
-    desc: 'Квесты, маршруты Севера, фарм сигналов, гайды по боссам и тактике КВ.',
-    url: 'https://stalzone.wiki/guides',
-    tag: 'Справочник',
-  },
-  {
-    title: 'Публичные сборки сообщества',
-    desc: 'Библиотека проверенных сборок артефактов и снаряжения от игроков.',
-    url: 'https://stalzone.wiki/builds',
-    tag: 'Сборки',
-  },
-  {
-    title: 'Торговая площадка и цены',
-    desc: 'Мониторинг динамики цен и редких лотов на аукционе.',
-    url: 'https://stalzone.wiki/auction',
-    tag: 'Рынок',
-  },
-  {
-    title: 'Поиск игроков и кланов',
-    desc: 'Профили сталкеров, фракции, статистика и клановые рейтинги.',
-    url: 'https://stalzone.wiki/players',
-    tag: 'Профили',
-  },
-  {
-    title: 'Интерактивная карта Зоны',
-    desc: 'Аномалии, тайники, споты мутантов, сигналы и переходы локаций.',
-    url: 'https://stalzone.wiki/maps',
-    tag: 'Карта',
-  },
+const LINKS: Array<{ label: string; path: string; icon: LucideIcon }> = [
+  { label: t('Промокоды'), path: 'promocodes', icon: Ticket },
+  { label: t('Гайды'), path: 'guides', icon: BookOpen },
+  { label: t('Сборки игроков'), path: 'builds', icon: Shield },
+  { label: t('Цены аукциона'), path: 'auction', icon: Gavel },
+  { label: t('Игроки и кланы'), path: 'players', icon: Users },
+  { label: t('Карта Зоны'), path: 'maps', icon: Map },
 ];
 
-export function OnlineHubPage({ hasApiToken, onNavigate }: OnlineHubPageProps) {
-  const [auctionItemId, setAuctionItemId] = useState('w_ak15');
-  const [auctionRes, setAuctionRes] = useState<ExboApiAuctionResult | null>(null);
-  const [charName, setCharName] = useState('');
-  const [charRes, setCharRes] = useState<ExboApiCharacterResult | null>(null);
-  const [loadingAuc, setLoadingAuc] = useState(false);
-  const [loadingChar, setLoadingChar] = useState(false);
+/** The official API keeps the servers outside the CIS apart. */
+const REGIONS = [
+  { id: 'eu', label: 'EU' },
+  { id: 'na', label: 'NA' },
+  { id: 'sea', label: 'SEA' },
+] as const;
+type Region = 'ru' | (typeof REGIONS)[number]['id'];
+
+/** The wiki has an English version; there is no Ukrainian one. */
+const WIKI = `https://stalzone.wiki/${currentLanguage() === 'en' ? 'en/' : ''}`;
+
+function Auction({ region }: { region: Region }) {
+  const [item, setItem] = useState<PickerItem | null>(null);
+  const [result, setResult] = useState<ExboApiAuctionResult | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = async (next: PickerItem | null) => {
+    if (!next || busy) return;
+    setItem(next);
+    setResult(null);
+    setBusy(true);
+    const res = await attempt(() => api.exboApiAuction(next.id, region));
+    setBusy(false);
+    if (res) setResult(res);
+  };
 
   return (
+    <div className="pda-panel stack">
+      <span className="pda-panel-title">{t('Лоты на аукционе')}</span>
+      <ItemSlot title={t('Предмет')} value={item} emptyLabel={t('Выбрать предмет')} size={84} onPick={load} />
+      {busy && <div className="dim">{t('Загружаю лоты…')}</div>}
+      {result && result.status !== 'ok' && <div className="notice danger">{result.message}</div>}
+      {result?.status === 'ok' &&
+        (result.lots.length === 0 ? (
+          <div className="dim">{t('Сейчас никто не продаёт.')}</div>
+        ) : (
+          <table className="pda-table">
+            <thead>
+              <tr>
+                <th>{t('Выкуп')}</th>
+                <th>{t('Ставка')}</th>
+                <th style={{ textAlign: 'right' }}>{t('До')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {result.lots.map((l, i) => (
+                <tr key={i}>
+                  <td style={{ fontWeight: 650 }}>
+                    {l.buyout_price > 0 ? `${fmt(l.buyout_price)} ₽` : '—'}
+                    {l.amount > 1 && <span className="dim"> ×{l.amount}</span>}
+                  </td>
+                  <td className="muted">{fmt(l.start_price)} ₽</td>
+                  <td className="muted" style={{ textAlign: 'right' }}>
+                    {l.end_time}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ))}
+    </div>
+  );
+}
+
+function Player({ region }: { region: Region }) {
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ExboApiCharacterResult | null>(null);
+  const p = result?.profile;
+
+  return (
+    <div className="pda-panel stack">
+      <span className="pda-panel-title">{t('Игрок')}</span>
+      <form
+        className="row nowrap"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (!name.trim() || busy) return;
+          setBusy(true);
+          const res = await attempt(() => api.exboApiCharacter(name.trim(), region));
+          setBusy(false);
+          if (res) setResult(res);
+        }}
+      >
+        <input className="pda-input grow" value={name} onChange={(e) => setName(e.target.value)} placeholder={t('Ник')} />
+        <button type="submit" className="pda-btn primary" disabled={busy || !name.trim()}>
+          <Search size={16} />
+          {t('Найти')}
+        </button>
+      </form>
+      {result && result.status !== 'ok' && <div className="notice danger">{result.message}</div>}
+      {p && (
+        <table className="pda-table">
+          <tbody>
+            {[
+              [t('Ник'), p.name],
+              [t('Группировка'), p.faction],
+              [t('Клан'), p.clan || t('нет')],
+              ['K/D', `${fmt(p.kd, 2)} (${fmt(p.kills)} / ${fmt(p.deaths)})`],
+              [t('В игре'), t('{0} ч', fmt(p.playtime_hours))],
+            ].map(([label, value]) => (
+              <tr key={label}>
+                <td className="muted">{label}</td>
+                <td style={{ textAlign: 'right', fontWeight: 600 }}>{value}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+export function OnlineHubPage({ hasApiToken, server, onNavigate }: OnlineHubPageProps) {
+  const [abroad, setAbroad] = useState<(typeof REGIONS)[number]['id']>('eu');
+  const region: Region = server === 'ru' ? 'ru' : abroad;
+  return (
     <div className="stack">
-      {/* Community Launchers */}
-      <div className="pda-panel stack">
-        <div className="pda-panel-header" style={{ marginBottom: 4 }}>
-          <span className="pda-panel-title">
-            <Globe size={14} strokeWidth={1.6} style={{ color: 'var(--accent)' }} />
-            Онлайн-разделы stalzone.wiki (официальные веб-страницы)
-          </span>
-        </div>
-        <div className="grid-3">
-          {WIKI_SECTIONS.map((s) => (
-            <div
-              key={s.url}
-              className="stack"
-              style={{
-                padding: 12,
-                background: 'var(--bg)',
-                border: '1px solid var(--border)',
-                borderRadius: 'var(--radius)',
-                justifyContent: 'space-between',
-              }}
-            >
-              <div>
-                <div className="row-between" style={{ marginBottom: 5 }}>
-                  <span style={{ fontWeight: 600, fontSize: 12.5 }}>{s.title}</span>
-                  <span className="pda-tag">{s.tag}</span>
-                </div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.45 }}>{s.desc}</div>
-              </div>
-              <button className="pda-btn sm accent" style={{ alignSelf: 'flex-start' }} onClick={() => api.openExternalUrl(s.url)}>
-                <ExternalLink size={12} strokeWidth={1.6} />
-                Открыть в браузере
-              </button>
-            </div>
-          ))}
-        </div>
+      <div className="grid-3" style={{ gap: 10 }}>
+        {LINKS.map(({ label, path, icon: Icon }) => (
+          <button
+            key={path}
+            className="tile"
+            style={{ padding: 18, background: 'var(--surface)' }}
+            title={`stalzone.wiki/${path}`}
+            onClick={() => api.openExternalUrl(WIKI + path)}
+          >
+            <Icon size={24} strokeWidth={1.7} color="var(--accent)" />
+            <b className="grow">{label}</b>
+            <ArrowUpRight size={18} color="var(--text-dim)" />
+          </button>
+        ))}
       </div>
 
-      {/* Native Official EXBO Public API Section */}
-      <div className="pda-panel stack">
-        <div className="pda-panel-header" style={{ marginBottom: 4 }}>
-          <span className="pda-panel-title">
-            <KeyRound size={14} strokeWidth={1.6} style={{ color: 'var(--gold)' }} />
-            Официальный EXBO Public API (eapi.stalcraft.net)
-          </span>
-          {!hasApiToken ? (
-            <button className="pda-btn sm primary" onClick={() => onNavigate('settings')}>
-              Указать App Token в Настройках
-            </button>
-          ) : (
-            <span className="pda-tag ok">Токен настроен</span>
+      {hasApiToken ? (
+        <>
+          {server !== 'ru' && (
+            <div>
+              <Tabs value={abroad} options={REGIONS} onChange={setAbroad} />
+            </div>
           )}
-        </div>
-
-        <div className="grid-2">
-          {/* Auction Lookup */}
-          <div className="stack" style={{ padding: 12, background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 'var(--radius)' }}>
-            <div className="row" style={{ fontWeight: 600 }}>
-              <ShoppingBag size={14} strokeWidth={1.6} style={{ color: 'var(--gold)' }} />
-              Живые лоты аукциона
-            </div>
-            <div className="row">
-              <input
-                className="pda-input mono"
-                style={{ flex: 1 }}
-                value={auctionItemId}
-                onChange={(e) => setAuctionItemId(e.target.value)}
-                placeholder="ID предмета EXBO (напр. 4q7p)"
-              />
-              <button
-                className="pda-btn accent"
-                disabled={loadingAuc}
-                onClick={async () => {
-                  setLoadingAuc(true);
-                  try {
-                    setAuctionRes(await api.exboApiAuction(auctionItemId));
-                  } finally {
-                    setLoadingAuc(false);
-                  }
-                }}
-              >
-                <Search size={13} strokeWidth={1.6} />
-                Запрос
+          <div key={region} className="grid-2" style={{ alignItems: 'start' }}>
+            <Auction region={region} />
+            <Player region={region} />
+          </div>
+        </>
+      ) : (
+        <div className="pda-panel">
+          <Empty icon={UserSearch}>
+            {t('Аукцион и профили игроков работают с токеном EXBO API.')}
+            <div style={{ marginTop: 14 }}>
+              <button className="pda-btn" onClick={() => onNavigate('settings')}>
+                {t('Указать токен')}
               </button>
             </div>
-            {auctionRes && auctionRes.status !== 'ok' && (
-              <div className="pda-tag gold" style={{ whiteSpace: 'normal', padding: '7px 9px' }}>
-                {auctionRes.message}
-              </div>
-            )}
-            {auctionRes && auctionRes.status === 'ok' && (
-              <div className="pda-table-wrap">
-                <table className="pda-table">
-                  <thead>
-                    <tr>
-                      <th>Лот</th>
-                      <th>Ставка</th>
-                      <th>Выкуп</th>
-                      <th>Осталось</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {auctionRes.lots.map((l, idx) => (
-                      <tr key={idx}>
-                        <td>{l.item_name}</td>
-                        <td className="mono">{l.start_price.toLocaleString('ru-RU')}</td>
-                        <td className="mono" style={{ color: 'var(--gold-bright)', fontWeight: 700 }}>
-                          {l.buyout_price.toLocaleString('ru-RU')}
-                        </td>
-                        <td className="mono">{l.end_time}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {/* Character Lookup */}
-          <div className="stack" style={{ padding: 12, background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 'var(--radius)' }}>
-            <div className="row" style={{ fontWeight: 600 }}>
-              <UserSearch size={14} strokeWidth={1.6} style={{ color: 'var(--accent)' }} />
-              Поиск профиля игрока
-            </div>
-            <div className="row">
-              <input
-                className="pda-input"
-                style={{ flex: 1 }}
-                value={charName}
-                onChange={(e) => setCharName(e.target.value)}
-                placeholder="Позывной сталкера (регион RU)"
-              />
-              <button
-                className="pda-btn accent"
-                disabled={loadingChar || !charName.trim()}
-                onClick={async () => {
-                  setLoadingChar(true);
-                  try {
-                    setCharRes(await api.exboApiCharacter(charName.trim()));
-                  } finally {
-                    setLoadingChar(false);
-                  }
-                }}
-              >
-                <Search size={13} strokeWidth={1.6} />
-                Найти
-              </button>
-            </div>
-            {charRes && charRes.status !== 'ok' && (
-              <div className="pda-tag gold" style={{ whiteSpace: 'normal', padding: '7px 9px' }}>
-                {charRes.message}
-              </div>
-            )}
-            {charRes && charRes.status === 'ok' && charRes.profile && (
-              <div className="stack" style={{ gap: 5, fontSize: 12 }}>
-                <div className="row-between">
-                  <span style={{ color: 'var(--text-muted)' }}>Игрок / Фракция</span>
-                  <span style={{ fontWeight: 700 }}>
-                    {charRes.profile.name} · {charRes.profile.faction}
-                  </span>
-                </div>
-                <div className="row-between">
-                  <span style={{ color: 'var(--text-muted)' }}>Клан</span>
-                  <span>{charRes.profile.clan || 'Без клана'}</span>
-                </div>
-                <div className="row-between">
-                  <span style={{ color: 'var(--text-muted)' }}>K/D (Убийств / Смертей)</span>
-                  <span className="mono" style={{ color: 'var(--gold-bright)', fontWeight: 700 }}>
-                    {charRes.profile.kd.toFixed(2)} ({charRes.profile.kills} / {charRes.profile.deaths})
-                  </span>
-                </div>
-                <div className="row-between">
-                  <span style={{ color: 'var(--text-muted)' }}>Наиграно</span>
-                  <span className="mono">{charRes.profile.playtime_hours} ч</span>
-                </div>
-              </div>
-            )}
-          </div>
+          </Empty>
         </div>
-      </div>
+      )}
     </div>
   );
 }

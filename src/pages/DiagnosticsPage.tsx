@@ -1,144 +1,83 @@
-import { useEffect, useState } from 'react';
-import { Activity, AlertTriangle, Bug, CheckCircle2, ExternalLink, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Bug, ExternalLink, RefreshCw } from 'lucide-react';
+import { Checks } from '../components/Checks';
+import { attempt, fmt, Kpi } from '../components/ui';
+import { t } from '../lib/i18n';
 import { api } from '../lib/ipc';
 import type { DiagnosticsResult, MemoryStats } from '../types/ipc';
 
 export function DiagnosticsPage() {
   const [diag, setDiag] = useState<DiagnosticsResult | null>(null);
   const [mem, setMem] = useState<MemoryStats | null>(null);
-  const [desc, setDesc] = useState('');
+  const [text, setText] = useState('');
   const [report, setReport] = useState<{ zip_path: string; issue_url: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const refresh = async () => {
+  const refresh = useCallback(async () => {
     setBusy(true);
-    try {
-      const [d, m] = await Promise.all([api.runDiagnostics(), api.getMemoryStats()]);
-      setDiag(d);
-      setMem(m);
-    } finally {
-      setBusy(false);
+    const res = await attempt(() => Promise.all([api.runDiagnostics(), api.getMemoryStats()]));
+    if (res) {
+      setDiag(res[0]);
+      setMem(res[1]);
     }
-  };
+    setBusy(false);
+  }, []);
 
   useEffect(() => {
     refresh();
-  }, []);
+  }, [refresh]);
 
   return (
-    <div className="stack">
-      <div className="row-between">
-        <div className="row">
-          <Activity size={16} strokeWidth={1.6} style={{ color: 'var(--accent)' }} />
-          <span style={{ fontWeight: 600 }}>Диагностика системы и телеметрия памяти</span>
+    <div className="split-main-side">
+      <div className="pda-panel stack">
+        <div className="pda-panel-header">
+          <span className="pda-panel-title">{t('Проверка')}</span>
+          <button className="pda-btn ghost sm" disabled={busy} onClick={refresh}>
+            <RefreshCw size={15} />
+            {t('Проверить снова')}
+          </button>
         </div>
-        <button className="pda-btn sm" disabled={busy} onClick={refresh}>
-          <RefreshCw size={13} strokeWidth={1.6} />
-          Обновить проверки
-        </button>
+        <Checks checks={diag?.checks ?? []} />
       </div>
 
-      {mem && (
-        <div className="pda-kpi-grid">
-          <div className="pda-kpi">
-            <div className="pda-kpi-label">Потребление RAM процесса</div>
-            <div className="pda-kpi-value" style={{ color: 'var(--ok)' }}>
-              {mem.process_rss_mb.toFixed(1)} МБ
-            </div>
-            <div className="pda-kpi-sub mono">Нативный Rust-хост</div>
+      <div className="stack">
+        {mem && (
+          <div className="grid-2" style={{ gap: 12, gridTemplateColumns: '1fr 1fr' }}>
+            <Kpi label={t('Память')} value={t('{0} МБ', fmt(mem.process_rss_mb))} />
+            <Kpi label={t('Слежение')} value={mem.capture_sleeping ? t('Спит') : t('Работает')} />
           </div>
-          <div className="pda-kpi">
-            <div className="pda-kpi-label">Загрузка базы EXBO</div>
-            <div className="pda-kpi-value">{mem.db_loaded_ms.toFixed(1)} мс</div>
-            <div className="pda-kpi-sub mono">Сжатый zstd-снимок</div>
-          </div>
-          <div className="pda-kpi">
-            <div className="pda-kpi-label">WebView2 Карты Зоны</div>
-            <div className="pda-kpi-value">{mem.map_engine_loaded ? 'Загружен' : 'Выгружен'}</div>
-            <div className="pda-kpi-sub mono">Lazy Init on Alt+M</div>
-          </div>
-          <div className="pda-kpi">
-            <div className="pda-kpi-label">Состояние CV-захвата</div>
-            <div className="pda-kpi-value">{mem.capture_sleeping ? 'Сон (0%)' : 'Активен'}</div>
-            <div className="pda-kpi-sub mono">Пассивный GDI BitBlt</div>
-          </div>
-        </div>
-      )}
-
-      <div className="split-main-side">
+        )}
         <div className="pda-panel stack">
-          <div className="pda-panel-header" style={{ marginBottom: 4 }}>
-            <span className="pda-panel-title">Пассивные проверки Win32 / WDA / EXBO DB</span>
-          </div>
-          <div className="stack" style={{ gap: 6 }}>
-            {(diag?.checks ?? []).map((chk) => (
-              <div
-                key={chk.id}
-                className="row-between"
-                style={{
-                  padding: '8px 10px',
-                  background: 'var(--bg)',
-                  border: '1px solid var(--border)',
-                  borderRadius: 'var(--radius)',
-                }}
-              >
-                <div className="row">
-                  {chk.status === 'ok' ? (
-                    <CheckCircle2 size={15} strokeWidth={1.7} style={{ color: 'var(--ok)' }} />
-                  ) : (
-                    <AlertTriangle size={15} strokeWidth={1.7} style={{ color: 'var(--gold)' }} />
-                  )}
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 12.5 }}>{chk.label}</div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{chk.detail}</div>
-                  </div>
-                </div>
-                <span className={`pda-tag ${chk.status === 'ok' ? 'ok' : chk.status === 'warn' ? 'gold' : 'danger'}`}>
-                  {chk.status.toUpperCase()}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="pda-panel stack">
-          <div className="pda-panel-header" style={{ marginBottom: 4 }}>
-            <span className="pda-panel-title">
-              <Bug size={14} strokeWidth={1.6} style={{ color: 'var(--gold)' }} />
-              Создать очищенный баг-репорт
-            </span>
-          </div>
-          <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-            Архив диагностики автоматически вырезает имя пользователя Windows, пути профилей и токен EXBO API перед сохранением.
-          </div>
+          <span className="pda-panel-title">{t('Сообщить об ошибке')}</span>
           <textarea
             className="pda-textarea"
-            rows={4}
-            value={desc}
-            onChange={(e) => setDesc(e.target.value)}
-            placeholder="Опишите проблему или шаги воспроизведения..."
+            rows={5}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={t('Что случилось и что ты делал перед этим')}
           />
-          <div className="row">
-            <button
-              className="pda-btn primary"
-              onClick={async () => {
-                setReport(await api.createBugReport(desc));
-              }}
-            >
-              <Bug size={13} strokeWidth={1.7} />
-              Собрать ZIP-архив логов
-            </button>
-            {report && (
-              <button className="pda-btn accent" onClick={() => api.openExternalUrl(report.issue_url)}>
-                <ExternalLink size={13} strokeWidth={1.6} />
-                Открыть GitHub Issue
+          <button
+            className="pda-btn primary"
+            onClick={async () => {
+              const res = await attempt(() => api.createBugReport(text));
+              if (res) setReport(res);
+            }}
+          >
+            <Bug size={16} />
+            {t('Собрать отчёт')}
+          </button>
+          {report ? (
+            <>
+              <div className="small selectable" style={{ overflowWrap: 'anywhere' }}>
+                {t('Готово: {0}', report.zip_path)}
+              </div>
+              <button className="pda-btn" onClick={() => api.openExternalUrl(report.issue_url)}>
+                <ExternalLink size={16} />
+                {t('Открыть форму на GitHub')}
               </button>
-            )}
-          </div>
-          {report && (
-            <div className="pda-tag ok mono" style={{ padding: '7px 10px', whiteSpace: 'normal' }}>
-              Архив создан: {report.zip_path}
-            </div>
+            </>
+          ) : (
+            <span className="small dim">{t('Имя пользователя и токен в отчёт не попадут.')}</span>
           )}
         </div>
       </div>

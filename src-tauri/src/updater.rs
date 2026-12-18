@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use app_i18n::tr;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::config::{APP_VERSION, GITHUB_REPO};
+use crate::config::{APP_NAME, APP_VERSION, GITHUB_REPO};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -120,7 +121,7 @@ fn pick_release_assets(assets: &[GhAsset]) -> (String, String, u64, String) {
             if lower.contains("win64") || lower.contains("win") {
                 score += 2;
             }
-            if lower.contains("stalzone") || lower.contains("master") {
+            if lower.contains("skhron") {
                 score += 1;
             }
             zip_candidates.push((score, url.to_string(), name.to_string(), asset.size.unwrap_or(0)));
@@ -146,7 +147,7 @@ pub fn check_latest_release(repo: &str, current_version: &str) -> UpdateCheckRes
     let api_url = format!("https://api.github.com/repos/{}/releases/latest", repo);
     let client = match reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(8))
-        .user_agent(format!("StalzoneMaster/{}", current_version))
+        .user_agent(format!("{APP_NAME}/{current_version}"))
         .build()
     {
         Ok(c) => c,
@@ -320,7 +321,7 @@ where
     } else if derived_from_url.ends_with(".zip") {
         derived_from_url.to_string()
     } else {
-        format!("StalzoneMaster-v{}-win64.zip", info.latest_version)
+        format!("{APP_NAME}-v{}-win64.zip", info.latest_version)
     };
     let safe_name = Path::new(&raw_name)
         .file_name()
@@ -333,7 +334,7 @@ where
 
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(120))
-        .user_agent(format!("StalzoneMaster/{}", APP_VERSION))
+        .user_agent(format!("{APP_NAME}/{APP_VERSION}"))
         .build()
         .map_err(|e| format!("HTTP client error: {}", e))?;
 
@@ -386,7 +387,7 @@ where
         total_bytes: total,
         percent: 100.0,
         stage: "verifying".to_string(),
-        message: Some("Проверка контрольной суммы SHA256...".to_string()),
+        message: Some(tr("Проверяю файл", "Checking the file", "Перевіряю файл").to_string()),
     });
 
     let actual_sha = match compute_file_sha256(&part_path) {
@@ -440,7 +441,7 @@ where
         total_bytes: total,
         percent: 100.0,
         stage: "ready".to_string(),
-        message: Some("Обновление проверено и готово к установке".to_string()),
+        message: Some(tr("Обновление готово к установке", "The update is ready to install", "Оновлення готове до встановлення").to_string()),
     });
 
     Ok(DownloadedUpdate {
@@ -456,8 +457,7 @@ fn ps_quote(val: &str) -> String {
 }
 
 /// Generate a UTF-8 BOM PowerShell script that waits for `current_pid`, extracts the update zip
-/// preserving `data/` (while updating `data/exbo_db.zst` and `data/opening_book.json` if included),
-/// removes legacy `_internal/`, and relaunches `StalzoneMaster.exe`.
+/// preserving `data/` (only the item databases and the opening book are replaced) and starts the app.
 pub fn build_portable_updater_script(
     zip_path: &Path,
     app_dir: &Path,
@@ -498,16 +498,11 @@ pub fn build_portable_updater_script(
         "    $SourceRoot = $StagingDir",
         "}",
         "",
-        "$OldInternal = Join-Path $AppDir '_internal'",
-        "if (Test-Path -LiteralPath $OldInternal) {",
-        "    Remove-Item -LiteralPath $OldInternal -Recurse -Force -ErrorAction SilentlyContinue",
-        "}",
-        "",
         "Get-ChildItem -LiteralPath $SourceRoot -Force | ForEach-Object {",
         "    if ($_.Name -ieq 'data') {",
         "        $DstData = Join-Path $AppDir 'data'",
         "        New-Item -ItemType Directory -Force -Path $DstData | Out-Null",
-        "        foreach ($asset in @('exbo_db.zst', 'opening_book.json')) {",
+        "        foreach ($asset in @('exbo_db_ru.zst', 'exbo_db_global.zst', 'opening_book.json')) {",
         "            $SrcAsset = Join-Path $_.FullName $asset",
         "            if (Test-Path -LiteralPath $SrcAsset) {",
         "                Copy-Item -LiteralPath $SrcAsset -Destination (Join-Path $DstData $asset) -Force",
@@ -531,7 +526,7 @@ pub fn build_portable_updater_script(
 /// Write UTF-8 BOM `apply_update.ps1` and launch it detached so the app can exit cleanly.
 pub fn launch_portable_updater(zip_path: &Path, app_dir: &Path) -> Result<PathBuf, String> {
     let pid = std::process::id();
-    let script = build_portable_updater_script(zip_path, app_dir, "StalzoneMaster.exe", pid);
+    let script = build_portable_updater_script(zip_path, app_dir, &format!("{APP_NAME}.exe"), pid);
     let script_dir = zip_path.parent().unwrap_or(app_dir);
     fs::create_dir_all(script_dir).map_err(|e| format!("create script dir: {}", e))?;
     let script_path = script_dir.join("apply_update.ps1");

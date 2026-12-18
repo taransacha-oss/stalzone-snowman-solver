@@ -1,10 +1,11 @@
-//! STALZONE Master v2.0.0 — Tauri v2 Native Host Application.
+//! Skhron: an unofficial fan companion for STALZONE, the Tauri host application.
 //!
 //! - Ultra-Light Tray: destroys the `main` WebView2 window on close/minimize to tray (~12-22 MB RAM)
 //!   while keeping native Win32 Tray, `CaptureWorker`, `LotteryOverlay`, and `WinHotkeyManager` alive.
 //! - Lazy `map_overlay` WebView2 window created only on first `Alt+M` with automatic RAM reaper.
 //! - 100% passive Win32 compliance: zero process memory access, zero low-level input hooks, zero input injection.
 
+pub mod asset_cache;
 pub mod capture_worker;
 pub mod commands;
 pub mod config;
@@ -17,17 +18,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
+use app_i18n::tr;
 use snowman_core::{BoardAnalyticsStore, SnowmanSolver, StatsStore};
 use stalzone_db::DatabaseStore;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use win32_overlay::{LotteryOverlay, SingleInstanceGuard, WinHotkeyManager};
 
+use crate::asset_cache::AssetCache;
 use crate::capture_worker::CaptureWorker;
-use crate::config::{
-    cleanup_legacy_python_internal_dir, load_config, save_config, AppConfig, AppPaths,
-};
+use crate::config::{load_config, save_config, AppConfig, AppPaths, APP_NAME};
 use crate::map_overlay::{
     spawn_map_auto_unload_watcher, sync_map_window_styles, toggle_map_overlay, MapRuntimeTracker,
 };
@@ -47,6 +48,14 @@ pub struct AppState {
     pub map_tracker: Arc<Mutex<MapRuntimeTracker>>,
     pub last_route: Arc<Mutex<String>>,
     _single_instance: SingleInstanceGuard,
+}
+
+/// Opens the database of the chosen server with texts in the chosen language.
+/// Gives `None` when the file is missing or damaged, and the time it took in milliseconds.
+pub fn load_database(paths: &AppPaths, cfg: &AppConfig) -> (Option<DatabaseStore>, f64) {
+    let started = Instant::now();
+    let store = DatabaseStore::load_localized(paths.database_path(cfg.realm()), cfg.text_prefs()).ok();
+    (store, started.elapsed().as_secs_f64() * 1000.0)
 }
 
 /// Show existing `main` window OR recreate it cleanly in Ultra-Light Tray mode (~150 ms).
@@ -77,7 +86,7 @@ pub fn show_or_recreate_main_window(app: &AppHandle, route: Option<&str>) {
     };
 
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url_path))
-        .title("STALZONE Master v2.0.0")
+        .title(APP_NAME)
         .inner_size(1280.0, 780.0)
         .min_inner_size(960.0, 640.0)
         .resizable(true)
@@ -189,38 +198,55 @@ fn handle_hotkey_action(app: &AppHandle, action: &str) {
     }
 }
 
-fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let i_panel = MenuItem::with_id(app, "tray_panel", "Панель управления (F10)", true, None::<&str>)?;
-    let i_map = MenuItem::with_id(app, "tray_map", "Карта Зоны (Alt+M)", true, None::<&str>)?;
-    let i_map_ct = MenuItem::with_id(
-        app,
-        "tray_map_ct",
-        "Сквозные клики карты (Alt+Shift+M)",
-        true,
-        None::<&str>,
-    )?;
-    let sep1 = PredefinedMenuItem::separator(app)?;
-    let i_pause = MenuItem::with_id(app, "tray_pause", "Пауза оверлея (F8)", true, None::<&str>)?;
-    let i_safe = MenuItem::with_id(app, "tray_safe", "Безопасный режим", true, None::<&str>)?;
-    let sep2 = PredefinedMenuItem::separator(app)?;
-    let i_update = MenuItem::with_id(app, "tray_update", "Проверить обновления", true, None::<&str>)?;
-    let i_quit = MenuItem::with_id(app, "tray_quit", "Выход", true, None::<&str>)?;
+const TRAY_ID: &str = "skhron-tray";
 
-    let menu = Menu::with_items(
+fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    let item = |id: &str, text: &str| MenuItem::with_id(app, id, text, true, None::<&str>);
+    Menu::with_items(
         app,
         &[
-            &i_panel, &i_map, &i_map_ct, &sep1, &i_pause, &i_safe, &sep2, &i_update, &i_quit,
+            &item("tray_panel", tr("Открыть", "Open", "Відкрити"))?,
+            &item("tray_map", tr("Карта Зоны", "Zone map", "Мапа Зони"))?,
+            &item(
+                "tray_map_ct",
+                tr("Клики сквозь карту", "Click through the map", "Кліки крізь мапу"),
+            )?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("tray_pause", tr("Пауза подсказок", "Pause hints", "Пауза підказок"))?,
+            &item(
+                "tray_safe",
+                tr("Чтение экрана: вкл/выкл", "Screen reading: on/off", "Читання екрана: увімк/вимк"),
+            )?,
+            &PredefinedMenuItem::separator(app)?,
+            &item(
+                "tray_update",
+                tr("Проверить обновления", "Check for updates", "Перевірити оновлення"),
+            )?,
+            &item("tray_quit", tr("Выход", "Quit", "Вихід"))?,
         ],
-    )?;
+    )
+}
 
-    let mut tray_builder = TrayIconBuilder::with_id("stalzone-tray")
-        .tooltip("STALZONE Master v2.0.0")
+/// Rewrites the tray menu after the language changes.
+pub fn refresh_tray_menu(app: &AppHandle) {
+    if let (Some(tray), Ok(menu)) = (app.tray_by_id(TRAY_ID), build_tray_menu(app)) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let menu = build_tray_menu(app)?;
+
+    let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip(APP_NAME)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "tray_panel" => show_or_recreate_main_window(app, None),
-            "tray_map" => handle_hotkey_action(app, "toggle_map"),
-            "tray_map_ct" => handle_hotkey_action(app, "toggle_map_clickthrough"),
+            "tray_panel" => off_main_thread(app, |app| show_or_recreate_main_window(app, None)),
+            "tray_map" => off_main_thread(app, |app| handle_hotkey_action(app, "toggle_map")),
+            "tray_map_ct" => {
+                off_main_thread(app, |app| handle_hotkey_action(app, "toggle_map_clickthrough"))
+            }
             "tray_pause" => handle_hotkey_action(app, "toggle_overlay"),
             "tray_safe" => {
                 let state = app.state::<AppState>();
@@ -230,12 +256,11 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 };
             }
             "tray_update" => {
-                show_or_recreate_main_window(app, Some("settings"));
-                let app_clone = app.clone();
-                std::thread::spawn(move || {
+                off_main_thread(app, |app| {
+                    show_or_recreate_main_window(app, Some("settings"));
                     let res = check_latest_release_default();
                     if let Some(info) = res.update {
-                        if let Some(win) = app_clone.get_webview_window("main") {
+                        if let Some(win) = app.get_webview_window("main") {
                             let _ = win.emit("update:available", &info);
                         }
                     }
@@ -254,7 +279,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                show_or_recreate_main_window(tray.app_handle(), None);
+                off_main_thread(tray.app_handle(), |app| show_or_recreate_main_window(app, None));
             }
         });
 
@@ -264,6 +289,13 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
     tray_builder.build(app)?;
     Ok(())
+}
+
+/// Creating a window inside a tray handler blocks the event loop the window needs on Windows,
+/// so everything that may open one runs on its own thread.
+fn off_main_thread(app: &AppHandle, action: impl FnOnce(&AppHandle) + Send + 'static) {
+    let app = app.clone();
+    std::thread::spawn(move || action(&app));
 }
 
 fn shutdown_services(app: &AppHandle) {
@@ -280,39 +312,28 @@ fn shutdown_services(app: &AppHandle) {
 }
 
 pub fn run() {
-    // 1. Single-instance Win32 mutex guard (`Global\StalzoneMaster_SingleInstance`)
+    // Keeps a second copy from starting next to the first one.
     let single_instance = SingleInstanceGuard::acquire_default();
     if single_instance.already_running() {
         return;
     }
 
-    // 2. Clean up leftover v1.1.0 Python `_internal/` directory next to the `.exe` if present
-    let _ = cleanup_legacy_python_internal_dir();
-
-    // 3. Resolve portable paths & load v1.1.0/v2.0.0 config
     let paths = AppPaths::resolve();
     let cfg = load_config(&paths.config_path);
+    app_i18n::set_lang(cfg.lang());
 
-    // 4. Load Snowman Solver (with opening book) + Stats + Analytics
-    let book_opt = if paths.opening_book_path.is_file() {
-        Some(paths.opening_book_path.as_path())
-    } else {
-        None
-    };
+    let book_opt = paths.opening_book_path.is_file().then_some(paths.opening_book_path.as_path());
     let solver = Arc::new(SnowmanSolver::new(book_opt, true));
     let stats = Arc::new(Mutex::new(StatsStore::open(&paths.stats_path)));
     let analytics = Arc::new(Mutex::new(BoardAnalyticsStore::open(&paths.analytics_path)));
 
-    // 5. Load compact EXBO DB snapshot (`data/exbo_db.zst`)
-    let t_db = Instant::now();
-    let loaded_db = if paths.exbo_db_path.is_file() {
-        DatabaseStore::load_from_file(&paths.exbo_db_path).ok()
-    } else {
-        None
-    };
-    let db_load_ms = t_db.elapsed().as_secs_f64() * 1000.0;
+    let (loaded_db, db_load_ms) = load_database(&paths, &cfg);
+    let assets = AssetCache::start(paths.icon_cache_dir.clone());
 
     let app_res = tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol(asset_cache::SCHEME, move |_ctx, request, responder| {
+            assets.handle(request.uri().path(), responder);
+        })
         .setup(move |app| {
             let handle = app.handle().clone();
             let config_arc = Arc::new(Mutex::new(cfg.clone()));
@@ -424,7 +445,6 @@ pub fn run() {
             commands::snowman_clear_stats,
             commands::snowman_export_stats_csv,
             commands::snowman_get_patterns,
-            commands::snowman_run_benchmark,
             commands::snowman_set_game_mode,
             commands::snowman_set_safe_mode,
             // EXBO DB & Calculators
@@ -489,12 +509,12 @@ mod tests {
     use crate::updater::{is_newer_version, parse_semver, parse_sha256sums};
 
     #[test]
-    fn test_config_v110_backward_compat_and_bom() {
+    fn test_old_config_with_bom_keeps_its_values() {
         let dir = std::env::temp_dir().join(format!("sz_cfg_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("config.json");
 
-        // v1.1.0 JSON with UTF-8 BOM and missing v2.0 fields
+        // An old config with a UTF-8 BOM and without the newer fields
         let legacy_json = "\u{FEFF}{\"capture_fps\": 6.0, \"theme\": \"dark\", \"map_opacity\": 0.85, \"game_mode\": \"turbovik\"}";
         std::fs::write(&path, legacy_json).unwrap();
 
@@ -503,7 +523,6 @@ mod tests {
         assert_eq!(loaded.theme, "dark");
         assert_eq!(loaded.map_opacity, 0.85);
         assert_eq!(loaded.game_mode, "turbovik");
-        // v2.0 defaults populated cleanly
         assert!(loaded.ultra_light_tray);
         assert!(!loaded.sidebar_collapsed);
         assert_eq!(loaded.exbo_api_token, "");
@@ -539,9 +558,9 @@ mod tests {
         assert!(!is_newer_version("2.0.0", "2.0.0"));
         assert!(!is_newer_version("1.1.0", "2.0.0"));
 
-        let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  StalzoneMaster-v2.0.1-win64.zip\n";
+        let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  Skhron-v1.0.1-win64.zip\n";
         assert_eq!(
-            parse_sha256sums(sums, "StalzoneMaster-v2.0.1-win64.zip").as_deref(),
+            parse_sha256sums(sums, "Skhron-v1.0.1-win64.zip").as_deref(),
             Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
     }
@@ -555,7 +574,7 @@ mod tests {
 
         let url = build_github_bug_issue_url("Test crash", "diag.zip");
         assert!(url.starts_with(crate::config::ISSUES_URL));
-        assert!(url.contains("version=v2.0.0"));
+        assert!(url.contains(concat!("version=v", env!("CARGO_PKG_VERSION"))));
     }
 
     #[test]

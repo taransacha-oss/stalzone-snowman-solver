@@ -1,3 +1,8 @@
+//! What a database snapshot holds.
+//!
+//! Texts come in pairs: the main field (`name`) is Russian in a snapshot file and `*_alt` is English.
+//! `DatabaseStore` puts the language the user reads into the main field when it opens a snapshot.
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -5,9 +10,38 @@ pub const EXBO_REPO_OWNER: &str = "EXBO-Studio";
 pub const EXBO_REPO_NAME: &str = "stalzone-database";
 pub const EXBO_TARBALL_URL: &str =
     "https://codeload.github.com/EXBO-Studio/stalzone-database/tar.gz/refs/heads/main";
-pub const EXBO_RAW_RU_BASE: &str =
-    "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main/ru";
-pub const DB_SCHEMA_VERSION: u32 = 1;
+pub const EXBO_RAW_BASE: &str =
+    "https://raw.githubusercontent.com/EXBO-Studio/stalzone-database/main";
+/// v2 added both realms, English texts, catalogue groups and values for upgrade levels.
+pub const DB_SCHEMA_VERSION: u32 = 2;
+
+/// EXBO publishes one database for the Russian servers and one for the rest of the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Realm {
+    #[default]
+    Ru,
+    Global,
+}
+
+impl Realm {
+    pub const ALL: [Realm; 2] = [Realm::Ru, Realm::Global];
+
+    /// Folder name in the EXBO repository.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Realm::Ru => "ru",
+            Realm::Global => "global",
+        }
+    }
+
+    /// Name of the compiled database next to the app.
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Realm::Ru => "exbo_db_ru.zst",
+            Realm::Global => "exbo_db_global.zst",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExboDatabase {
@@ -22,6 +56,7 @@ pub struct ExboDatabase {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DbMeta {
     pub schema_version: u32,
+    pub realm: Realm,
     pub source_repo: String,
     pub commit_sha: String,
     pub built_at_unix: u64,
@@ -43,58 +78,89 @@ pub struct ItemRecord {
     pub category: String,
     pub top_category: String,
     pub name_key: String,
-    pub name_ru: String,
-    pub name_en: String,
+    pub name: String,
+    pub name_alt: String,
     pub rank: String,
-    pub rank_ru: String,
     pub status: String,
     pub icon_path: String,
     pub weight: f32,
     pub base_price: f32,
-    pub description_ru: String,
-    pub description_en: String,
+    pub description: String,
+    pub description_alt: String,
+    /// Catalogue group, for example `weapon/pistol` (see `catalog.rs`).
+    pub group: String,
     pub key_values: Vec<KeyValueStat>,
     pub numeric_stats: Vec<NumericStat>,
     pub range_stats: Vec<RangeStat>,
+    /// Stats that change with the upgrade level. Empty for items that cannot be upgraded.
+    pub level_stats: Vec<LevelStat>,
     pub weapon: Option<WeaponData>,
     pub armor: Option<ArmorData>,
-    pub artefact: Option<ArtefactData>,
     pub container: Option<ContainerData>,
     pub attachment: Option<AttachmentData>,
     pub bullet: Option<BulletData>,
     pub plate: Option<ArmorPlateData>,
 }
 
+impl ItemRecord {
+    pub fn is_artefact(&self) -> bool {
+        self.top_category == "artefact"
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KeyValueStat {
     pub key: String,
-    pub name_ru: String,
+    pub name: String,
+    pub name_alt: String,
     pub value_key: String,
-    pub value_ru: String,
+    pub value: String,
+    pub value_alt: String,
+}
+
+/// How the game paints a stat: green for a benefit, red for a harm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Tone {
+    #[default]
+    Neutral,
+    Good,
+    Bad,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NumericStat {
     pub key: String,
-    pub name_ru: String,
+    pub name: String,
+    pub name_alt: String,
     pub value: f32,
-    pub formatted_ru: String,
+    pub formatted: String,
+    pub formatted_alt: String,
+    pub tone: Tone,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RangeStat {
     pub key: String,
-    pub name_ru: String,
+    pub name: String,
+    pub name_alt: String,
     pub min: f32,
     pub max: f32,
-    pub formatted_ru: String,
+    pub formatted: String,
+    pub formatted_alt: String,
+    pub tone: Tone,
+}
+
+/// Values of one stat for +0..=+15. A plain number keeps the same value in `min` and `max`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LevelStat {
+    pub key: String,
+    pub min: [f32; 16],
+    pub max: [f32; 16],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WeaponData {
-    pub weapon_type: String,
     pub ammo_type_key: String,
-    pub ammo_type_ru: String,
     pub start_damage: f32,
     pub end_damage: f32,
     pub damage_decrease_start: f32,
@@ -136,9 +202,7 @@ pub struct WeaponData {
 impl Default for WeaponData {
     fn default() -> Self {
         Self {
-            weapon_type: String::new(),
             ammo_type_key: String::new(),
-            ammo_type_ru: String::new(),
             start_damage: 0.0,
             end_damage: 0.0,
             damage_decrease_start: 0.0,
@@ -179,7 +243,6 @@ impl Default for WeaponData {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArmorData {
-    pub hitbox_size: String,
     pub bullet_resistance: f32,
     /// Exact bullet_dmg_factor for upgrade levels +0..=+15 (from EXBO _variants)
     pub upgrade_bullet_resistance: [f32; 16],
@@ -200,14 +263,11 @@ pub struct ArmorData {
     pub stopping_protection: f32,
     pub regeneration: f32,
     pub periodic_heal: f32,
-    pub compatible_containers_ru: String,
-    pub compatible_backpacks_ru: String,
 }
 
 impl Default for ArmorData {
     fn default() -> Self {
         Self {
-            hitbox_size: String::new(),
             bullet_resistance: 0.0,
             upgrade_bullet_resistance: [0.0; 16],
             tear_protection: 0.0,
@@ -227,24 +287,13 @@ impl Default for ArmorData {
             stopping_protection: 0.0,
             regeneration: 0.0,
             periodic_heal: 0.0,
-            compatible_containers_ru: String::new(),
-            compatible_backpacks_ru: String::new(),
         }
     }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ArtefactData {
-    pub artefact_class_ru: String,
-    pub freshness: String,
-    /// All stat ranges (key -> RangeStat)
-    pub stats: Vec<RangeStat>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ContainerData {
     pub is_backpack: bool,
-    pub size_class_ru: String,
     pub slots: u8,
     pub inner_protection: f32,
     pub effectiveness: f32,
@@ -259,17 +308,15 @@ pub struct ContainerData {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AttachmentData {
     pub slot_category: String,
-    pub slot_name_ru: String,
     pub modifiers: Vec<NumericStat>,
     pub compatible_weapon_keys: Vec<String>,
-    pub compatible_weapon_names_ru: Vec<String>,
+    pub compatible_weapon_names: Vec<String>,
     pub clip_size_override: Option<u32>,
     pub reload_time_override: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BulletData {
-    pub bullet_type_ru: String,
     pub damage_modifier_pct: f32,
     pub distance_modifier_pct: f32,
     pub piercing: f32,
@@ -298,8 +345,8 @@ pub struct ArmorPlateData {
 pub struct BarterSettlement {
     pub id: String,
     pub key: String,
-    pub title_ru: String,
-    pub title_en: String,
+    pub title: String,
+    pub title_alt: String,
     pub recipes: Vec<BarterRecipe>,
 }
 
@@ -326,19 +373,19 @@ pub struct ItemAmount {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HideoutPerk {
     pub id: String,
-    pub name_ru: String,
-    pub name_en: String,
-    pub desc_ru: String,
-    pub desc_en: String,
+    pub name: String,
+    pub name_alt: String,
+    pub desc: String,
+    pub desc_alt: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HideoutRecipe {
     pub bench: String,
-    pub category_ru: String,
-    pub category_en: String,
-    pub subcategory_ru: String,
-    pub subcategory_en: String,
+    pub category: String,
+    pub category_alt: String,
+    pub subcategory: String,
+    pub subcategory_alt: String,
     pub result: Vec<ItemAmount>,
     pub ingredients: Vec<ItemAmount>,
     pub energy: f32,
@@ -351,14 +398,6 @@ pub struct ProfileStatDef {
     pub id: String,
     pub category: String,
     pub stat_type: String,
-    pub name_ru: String,
-    pub name_en: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CategoryCount {
-    pub category: String,
-    pub top_category: String,
-    pub label_ru: String,
-    pub count: usize,
+    pub name: String,
+    pub name_alt: String,
 }

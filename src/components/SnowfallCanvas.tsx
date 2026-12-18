@@ -18,9 +18,9 @@ interface Flake {
 }
 
 const PRESETS: Record<SnowfallIntensity, { count: number; speed: number; alpha: number }> = {
-  light: { count: 34, speed: 0.45, alpha: 0.24 },
-  medium: { count: 64, speed: 0.72, alpha: 0.34 },
-  blizzard: { count: 112, speed: 1.15, alpha: 0.42 },
+  light: { count: 46, speed: 0.45, alpha: 0.34 },
+  medium: { count: 90, speed: 0.72, alpha: 0.46 },
+  blizzard: { count: 170, speed: 1.3, alpha: 0.56 },
 };
 
 export function SnowfallCanvas({ enabled, intensity }: SnowfallCanvasProps) {
@@ -129,7 +129,7 @@ export function SnowfallCanvas({ enabled, intensity }: SnowfallCanvasProps) {
         position: 'fixed',
         inset: 0,
         pointerEvents: 'none',
-        zIndex: 50,
+        zIndex: 0,
       }}
     />
   );

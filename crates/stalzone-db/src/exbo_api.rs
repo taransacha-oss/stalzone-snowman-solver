@@ -1,10 +1,11 @@
+use crate::sync::USER_AGENT;
+use app_i18n::{tr, trf};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
-pub const EXBO_PUBLIC_API_BASE: &str = "https://eapi.stalcraft.net";
-const USER_AGENT: &str = "StalzoneMaster/2.0.0 (+https://github.com/taransacha-oss/stalzone-master)";
+pub const EXBO_PUBLIC_API_BASE: &str = "https://eapi.stalzone.net";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuctionLot {
@@ -85,6 +86,30 @@ fn sanitize_segment(raw: &str) -> String {
         .collect()
 }
 
+fn status_message(status: reqwest::StatusCode) -> String {
+    match status.as_u16() {
+        401 | 403 => tr(
+            "EXBO не принял ключ. Проверь его в настройках",
+            "EXBO rejected the key. Check it in settings",
+            "EXBO не прийняв ключ. Перевір його в налаштуваннях",
+        )
+        .into(),
+        404 => tr("Ничего не нашлось", "Nothing found", "Нічого не знайдено").into(),
+        429 => tr(
+            "Слишком много запросов. Попробуй через минуту",
+            "Too many requests. Try again in a minute",
+            "Забагато запитів. Спробуй за хвилину",
+        )
+        .into(),
+        code => trf!(
+            "Сервер EXBO ответил с ошибкой {}",
+            "The EXBO server answered with error {}",
+            "Сервер EXBO відповів із помилкою {}",
+            code
+        ),
+    }
+}
+
 fn build_client() -> Result<Client, reqwest::Error> {
     Client::builder()
         .user_agent(USER_AGENT)
@@ -101,7 +126,7 @@ pub fn fetch_auction(
     let token = api_token.trim();
     if token.is_empty() {
         return AuctionResponse::NeedsApiToken {
-            message: "Укажите официальный EXBO API Bearer Token в Настройках для просмотра аукциона.".into(),
+            message: tr("Нужен ключ EXBO API. Добавь его в настройках", "An EXBO API key is required. Add it in settings", "Потрібен ключ EXBO API. Додай його в налаштуваннях").into(),
         };
     }
 
@@ -109,7 +134,7 @@ pub fn fetch_auction(
     let clean_id = sanitize_segment(item_id);
     if clean_id.is_empty() {
         return AuctionResponse::Error {
-            message: "Не указан ID предмета".into(),
+            message: tr("Выбери предмет", "Choose an item", "Обери предмет").into(),
         };
     }
 
@@ -129,14 +154,14 @@ pub fn fetch_auction(
         Ok(r) => r,
         Err(e) => {
             return AuctionResponse::Error {
-                message: format!("Ошибка сети EXBO API: {e}"),
+                message: trf!("Сервер EXBO не отвечает: {}", "The EXBO server does not respond: {}", "Сервер EXBO не відповідає: {}", e),
             }
         }
     };
 
     if !lots_resp.status().is_success() {
         return AuctionResponse::Error {
-            message: format!("EXBO API вернул статус {}", lots_resp.status()),
+            message: status_message(lots_resp.status()),
         };
     }
 
@@ -144,7 +169,7 @@ pub fn fetch_auction(
         Ok(v) => v,
         Err(e) => {
             return AuctionResponse::Error {
-                message: format!("Ошибка разбора ответа аукциона: {e}"),
+                message: trf!("Сервер EXBO ответил непонятно: {}", "The EXBO server sent an unexpected answer: {}", "Сервер EXBO відповів незрозуміло: {}", e),
             }
         }
     };
@@ -221,7 +246,7 @@ pub fn fetch_character(region: &str, character_name: &str, api_token: &str) -> C
     let token = api_token.trim();
     if token.is_empty() {
         return CharacterResponse::NeedsApiToken {
-            message: "Укажите официальный EXBO API Bearer Token в Настройках для поиска профилей.".into(),
+            message: tr("Нужен ключ EXBO API. Добавь его в настройках", "An EXBO API key is required. Add it in settings", "Потрібен ключ EXBO API. Додай його в налаштуваннях").into(),
         };
     }
 
@@ -229,7 +254,7 @@ pub fn fetch_character(region: &str, character_name: &str, api_token: &str) -> C
     let clean_name = sanitize_segment(character_name);
     if clean_name.is_empty() {
         return CharacterResponse::Error {
-            message: "Введите никнейм персонажа".into(),
+            message: tr("Введи ник персонажа", "Enter a character name", "Введи нік персонажа").into(),
         };
     }
 
@@ -247,14 +272,14 @@ pub fn fetch_character(region: &str, character_name: &str, api_token: &str) -> C
         Ok(r) => r,
         Err(e) => {
             return CharacterResponse::Error {
-                message: format!("Ошибка сети EXBO API: {e}"),
+                message: trf!("Сервер EXBO не отвечает: {}", "The EXBO server does not respond: {}", "Сервер EXBO не відповідає: {}", e),
             }
         }
     };
 
     if !resp.status().is_success() {
         return CharacterResponse::Error {
-            message: format!("EXBO API вернул статус {}", resp.status()),
+            message: status_message(resp.status()),
         };
     }
 
@@ -262,7 +287,7 @@ pub fn fetch_character(region: &str, character_name: &str, api_token: &str) -> C
         Ok(v) => v,
         Err(e) => {
             return CharacterResponse::Error {
-                message: format!("Ошибка разбора профиля: {e}"),
+                message: trf!("Сервер EXBO ответил непонятно: {}", "The EXBO server sent an unexpected answer: {}", "Сервер EXBO відповів незрозуміло: {}", e),
             }
         }
     };

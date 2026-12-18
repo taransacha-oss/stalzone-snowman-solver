@@ -1,139 +1,81 @@
 import { useEffect, useState } from 'react';
-import { Copy, MousePointerClick } from 'lucide-react';
+import { Copy } from 'lucide-react';
+import { attempt, fmt, Kpi, NumberField, toast } from '../components/ui';
+import { t } from '../lib/i18n';
 import { api } from '../lib/ipc';
 import type { SensitivityResult } from '../types/ipc';
 
 const GAMES = [
-  { id: 'stalzone', label: 'STALZONE / STALCRAFT' },
+  { id: 'stalzone', label: 'STALZONE' },
   { id: 'cs2', label: 'Counter-Strike 2' },
   { id: 'valorant', label: 'Valorant' },
   { id: 'apex', label: 'Apex Legends' },
-  { id: 'warzone', label: 'Call of Duty: Warzone' },
+  { id: 'warzone', label: 'Warzone' },
   { id: 'overwatch', label: 'Overwatch 2' },
 ];
 
 export function SensitivityPage() {
-  const [sourceGame, setSourceGame] = useState('cs2');
+  const [game, setGame] = useState('cs2');
   const [sens, setSens] = useState(1.25);
   const [dpi, setDpi] = useState(800);
   const [res, setRes] = useState<SensitivityResult | null>(null);
-  const [copiedKey, setCopiedKey] = useState('');
 
   useEffect(() => {
-    api.calcSensitivity(sourceGame, sens, dpi).then(setRes);
-  }, [sourceGame, sens, dpi]);
+    let cancelled = false;
+    attempt(() => api.calcSensitivity(game, sens, dpi)).then((r) => !cancelled && r && setRes(r));
+    return () => {
+      cancelled = true;
+    };
+  }, [game, sens, dpi]);
 
-  const copyVal = (key: string, val: number) => {
-    navigator.clipboard?.writeText(String(val));
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(''), 1200);
+  const copy = async (label: string, value: number) => {
+    await navigator.clipboard.writeText(String(value));
+    toast(t('{0}: {1} скопировано', label, value));
   };
 
   return (
-    <div className="stack">
-      <div className="pda-panel grid-3">
-        <div>
-          <label className="pda-label">Исходная игра</label>
-          <select
-            className="pda-select"
-            style={{ width: '100%' }}
-            value={sourceGame}
-            onChange={(e) => setSourceGame(e.target.value)}
-          >
-            {GAMES.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.label}
-              </option>
-            ))}
-          </select>
+    <div className="split-main-side">
+      <div className="pda-panel stack tight">
+        <div className="muted" style={{ marginBottom: 6 }}>
+          {t('Такая же чувствительность в других играх')}
         </div>
-
-        <div>
-          <label className="pda-label">Чувствительность в игре</label>
-          <input
-            type="number"
-            step="0.01"
-            min="0.01"
-            className="pda-input mono"
-            style={{ width: '100%' }}
-            value={sens}
-            onChange={(e) => setSens(Math.max(0.01, Number(e.target.value)))}
-          />
-        </div>
-
-        <div>
-          <label className="pda-label">DPI мыши</label>
-          <input
-            type="number"
-            step="50"
-            min="100"
-            className="pda-input mono"
-            style={{ width: '100%' }}
-            value={dpi}
-            onChange={(e) => setDpi(Math.max(100, Number(e.target.value)))}
-          />
-        </div>
+        {res &&
+          GAMES.filter((g) => g.id !== game).map((g) => {
+            const value = res.conversions[g.id] ?? 0;
+            const main = g.id === 'stalzone';
+            return (
+              <button key={g.id} className={`tile ${main ? 'active' : ''}`} title={t('Скопировать')} onClick={() => copy(g.label, value)}>
+                <span className="grow" style={{ fontWeight: main ? 650 : 500 }}>
+                  {g.label}
+                </span>
+                <b className="mono" style={{ fontSize: main ? 26 : 19, color: main ? 'var(--accent)' : undefined }}>
+                  {value}
+                </b>
+                <Copy size={16} color="var(--text-dim)" />
+              </button>
+            );
+          })}
       </div>
 
-      {res && (
-        <>
-          <div className="pda-kpi-grid">
-            <div className="pda-kpi">
-              <div className="pda-kpi-label">Чувствительность STALZONE</div>
-              <div className="pda-kpi-value" style={{ color: 'var(--gold-bright)' }}>
-                {res.stalzone_sens}
-              </div>
-              <div className="pda-kpi-sub mono">eDPI: {Math.round(res.stalzone_sens * dpi)}</div>
-            </div>
-            <div className="pda-kpi">
-              <div className="pda-kpi-label">Дистанция разворота 360°</div>
-              <div className="pda-kpi-value">{res.cm_per_360} см</div>
-              <div className="pda-kpi-sub mono">{res.in_per_360} дюймов / 360°</div>
-            </div>
+      <div className="stack">
+        <div className="pda-panel stack">
+          <label>
+            <span className="pda-label">{t('Из какой игры')}</span>
+            <select className="pda-select" style={{ width: '100%' }} value={game} onChange={(e) => setGame(e.target.value)}>
+              {GAMES.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="fields">
+            <NumberField label={t('Чувствительность')} min={0.01} max={100} step={0.05} value={sens} onChange={setSens} />
+            <NumberField label={t('DPI мыши')} min={100} max={32000} step={100} value={dpi} onChange={setDpi} />
           </div>
-
-          <div className="pda-panel">
-            <div className="pda-panel-header">
-              <span className="pda-panel-title">
-                <MousePointerClick size={14} strokeWidth={1.6} style={{ color: 'var(--accent)' }} />
-                Двусторонний пересчёт по играм
-              </span>
-            </div>
-            <div className="pda-table-wrap">
-              <table className="pda-table">
-                <thead>
-                  <tr>
-                    <th>Игра</th>
-                    <th>Эквивалентная чувствительность</th>
-                    <th style={{ textAlign: 'right' }}>Копировать</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {GAMES.map((g) => {
-                    const val = res.conversions[g.id] ?? 0;
-                    return (
-                      <tr key={g.id}>
-                        <td style={{ fontWeight: g.id === 'stalzone' ? 700 : 500, color: g.id === 'stalzone' ? 'var(--gold-bright)' : 'var(--text)' }}>
-                          {g.label}
-                        </td>
-                        <td className="mono" style={{ fontSize: 13.5, fontWeight: 700 }}>
-                          {val}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          <button className="pda-btn sm" onClick={() => copyVal(g.id, val)}>
-                            <Copy size={12} strokeWidth={1.6} />
-                            {copiedKey === g.id ? 'Скопировано' : 'Копия'}
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </>
-      )}
+        </div>
+        {res && <Kpi label={t('Полный оборот')} value={t('{0} см', fmt(res.cm_per_360, 1))} sub={t('столько вести мышь на 360°')} />}
+      </div>
     </div>
   );
 }

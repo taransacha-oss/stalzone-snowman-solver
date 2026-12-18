@@ -1,12 +1,13 @@
-use crate::schema::RangeStat;
+use crate::schema::{RangeStat, Tone};
 use crate::store::DatabaseStore;
 use crate::Result;
+use app_i18n::{tr, trf};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ArtefactSlotInput {
     pub item_id: String,
-    /// Quality percentage `0.0..=150.0` (0 = min roll, 100 = max common roll, 150 = legendary cap).
+    /// Quality percentage, `85.0..=190.0`.
     pub quality_pct: f32,
     /// Artefact upgrade level `0..=15`.
     pub upgrade: u8,
@@ -25,7 +26,7 @@ pub struct BuildInput {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ContaminationChannel {
     pub key: String,
-    pub label_ru: String,
+    pub label: String,
     pub raw_positive: f32,
     pub after_protection: f32,
     pub counter_reduction: f32,
@@ -37,7 +38,7 @@ pub struct ContaminationChannel {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtefactSlotBreakdown {
     pub item_id: String,
-    pub name_ru: String,
+    pub name: String,
     pub quality_pct: f32,
     pub upgrade: u8,
     pub stats: Vec<ResolvedStat>,
@@ -46,7 +47,7 @@ pub struct ArtefactSlotBreakdown {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedStat {
     pub key: String,
-    pub name_ru: String,
+    pub name: String,
     pub value: f32,
 }
 
@@ -86,9 +87,9 @@ pub struct BuildTotals {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildCalcResult {
-    pub armor_name_ru: Option<String>,
+    pub armor_name: Option<String>,
     pub armor_upgrade: u8,
-    pub container_name_ru: Option<String>,
+    pub container_name: Option<String>,
     pub container_slots: u8,
     pub container_effectiveness: f32,
     pub container_inner_protection: f32,
@@ -99,58 +100,22 @@ pub struct BuildCalcResult {
     pub is_safe: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StatDelta {
-    pub key: String,
-    pub label_ru: String,
-    pub value_a: f32,
-    pub value_b: f32,
-    pub delta: f32,
-    pub delta_pct: f32,
-    pub higher_is_better: bool,
-}
+/// Quality range the game can roll. Below 100% an artefact is "common".
+pub const MIN_QUALITY_PCT: f32 = 85.0;
+pub const MAX_QUALITY_PCT: f32 = 190.0;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BuildCompareResult {
-    pub build_a: BuildCalcResult,
-    pub build_b: BuildCalcResult,
-    pub deltas: Vec<StatDelta>,
-}
-
-fn is_contamination_key(key: &str) -> bool {
-    matches!(
-        key,
-        "stalker.artefact_properties.factor.radiation_accumulation"
-            | "stalker.artefact_properties.factor.biological_accumulation"
-            | "stalker.artefact_properties.factor.psycho_accumulation"
-            | "stalker.artefact_properties.factor.thermal_accumulation"
-            | "stalker.artefact_properties.factor.frost_accumulation"
-    )
-}
-
-/// Interpolate an artefact stat range using STALZONE quality (`0..=150%`) and upgrade (`0..=15`).
+/// Artefact stat at a quality (percent) and upgrade level.
+///
+/// The range in the database is the common quality, 85..100%. A benefit grows with quality all the way
+/// and gains 2% per level (+30% at +15). A harm stops growing at 100% and ignores the level.
 pub fn interpolate_artefact_stat(stat: &RangeStat, quality_pct: f32, upgrade: u8) -> f32 {
-    let q = quality_pct.clamp(0.0, 150.0);
-    let upg = upgrade.min(15) as f32;
-
-    // Positive contamination (harmful) scales gently across quality, without punitive +30% upgrade jump
-    if is_contamination_key(&stat.key) && stat.max > 0.0 && stat.min >= 0.0 {
-        let base = if q <= 100.0 {
-            stat.min + (stat.max - stat.min) * (q / 100.0)
-        } else {
-            stat.max * (1.0 + 0.002 * (q - 100.0))
-        };
-        return base * (1.0 + 0.01 * upg);
+    let quality = quality_pct.clamp(MIN_QUALITY_PCT, MAX_QUALITY_PCT);
+    // Reductions are negative, so their best value is the lower end of the range.
+    let full = if stat.min.abs() > stat.max.abs() { stat.min } else { stat.max };
+    match stat.tone {
+        Tone::Bad => full * quality.min(100.0) / 100.0,
+        _ => full * quality / 100.0 * (1.0 + 0.02 * upgrade.min(15) as f32),
     }
-
-    // Beneficial stats (and negative counter-contamination stats):
-    // 0% -> min, 100% -> max, 100%..150% -> linear scaling up to 1.5x max; upgrade adds +2%/lvl (+30% at +15).
-    let base = if q <= 100.0 {
-        stat.min + (stat.max - stat.min) * (q / 100.0)
-    } else {
-        stat.max * (q / 100.0)
-    };
-    base * (1.0 + 0.02 * upg)
 }
 
 pub fn calc_build(store: &DatabaseStore, input: &BuildInput) -> Result<BuildCalcResult> {
@@ -164,11 +129,11 @@ pub fn calc_build(store: &DatabaseStore, input: &BuildInput) -> Result<BuildCalc
     let mut warnings = Vec::new();
 
     // 1. Armor contribution
-    let mut armor_name_ru = None;
+    let mut armor_name = None;
     if let Some(ref aid) = input.armor_id {
         if !aid.trim().is_empty() {
             if let Some(item) = store.get_item(aid) {
-                armor_name_ru = Some(item.name_ru.clone());
+                armor_name = Some(item.name.clone());
                 totals.total_weight += item.weight;
                 if let Some(ref a) = item.armor {
                     let br = a.upgrade_bullet_resistance[armor_upgrade as usize];
@@ -196,7 +161,7 @@ pub fn calc_build(store: &DatabaseStore, input: &BuildInput) -> Result<BuildCalc
     }
 
     // 2. Container / backpack contribution
-    let mut container_name_ru = None;
+    let mut container_name = None;
     let mut container_slots: u8 = 6;
     let mut effectiveness: f32 = 100.0;
     let mut inner_protection: f32 = 0.0;
@@ -206,7 +171,7 @@ pub fn calc_build(store: &DatabaseStore, input: &BuildInput) -> Result<BuildCalc
     if let Some(ref cid) = input.container_id {
         if !cid.trim().is_empty() {
             if let Some(item) = store.get_item(cid) {
-                container_name_ru = Some(item.name_ru.clone());
+                container_name = Some(item.name.clone());
                 totals.total_weight += item.weight;
                 if let Some(ref c) = item.container {
                     container_slots = c.slots;
@@ -249,8 +214,10 @@ pub fn calc_build(store: &DatabaseStore, input: &BuildInput) -> Result<BuildCalc
     }
 
     if input.artefacts.len() > container_slots as usize {
-        warnings.push(format!(
-            "Выбрано {} артефактов, но вместимость контейнера — {}",
+        warnings.push(trf!(
+            "Выбрано {} артефактов, а в контейнер влезет {}",
+            "{} artifacts chosen, but the container holds {}",
+            "Обрано {} артефактів, а в контейнер влізе {}",
             input.artefacts.len(),
             container_slots
         ));
@@ -269,19 +236,19 @@ pub fn calc_build(store: &DatabaseStore, input: &BuildInput) -> Result<BuildCalc
             continue;
         };
         totals.total_weight += item.weight;
-        let q = slot.quality_pct.clamp(0.0, 150.0);
+        let q = slot.quality_pct.clamp(MIN_QUALITY_PCT, MAX_QUALITY_PCT);
         let upg = slot.upgrade.min(15);
 
         let mut resolved = Vec::new();
-        if let Some(ref art) = item.artefact {
-            for rs in &art.stats {
+        if item.is_artefact() {
+            for rs in &item.range_stats {
                 let raw_val = interpolate_artefact_stat(rs, q, upg);
                 if let Some(cidx) = contam_index(&rs.key) {
                     if raw_val > 0.0 {
                         raw_pos[cidx] += raw_val;
                         resolved.push(ResolvedStat {
                             key: rs.key.clone(),
-                            name_ru: rs.name_ru.clone(),
+                            name: rs.name.clone(),
                             value: raw_val * prot_mult,
                         });
                     } else {
@@ -289,7 +256,7 @@ pub fn calc_build(store: &DatabaseStore, input: &BuildInput) -> Result<BuildCalc
                         counter_neg[cidx] += scaled;
                         resolved.push(ResolvedStat {
                             key: rs.key.clone(),
-                            name_ru: rs.name_ru.clone(),
+                            name: rs.name.clone(),
                             value: scaled,
                         });
                     }
@@ -298,7 +265,7 @@ pub fn calc_build(store: &DatabaseStore, input: &BuildInput) -> Result<BuildCalc
                     apply_stat_to_totals(&mut totals, &rs.key, effective);
                     resolved.push(ResolvedStat {
                         key: rs.key.clone(),
-                        name_ru: rs.name_ru.clone(),
+                        name: rs.name.clone(),
                         value: effective,
                     });
                 }
@@ -307,7 +274,7 @@ pub fn calc_build(store: &DatabaseStore, input: &BuildInput) -> Result<BuildCalc
 
         slots_out.push(ArtefactSlotBreakdown {
             item_id: item.id.clone(),
-            name_ru: item.name_ru.clone(),
+            name: item.name.clone(),
             quality_pct: q,
             upgrade: upg,
             stats: resolved,
@@ -321,11 +288,11 @@ pub fn calc_build(store: &DatabaseStore, input: &BuildInput) -> Result<BuildCalc
 
     // 5. Contamination balance across all 5 channels
     let meta_channels = [
-        ("radiation", "Радиация"),
-        ("bio", "Биозаражение"),
-        ("psy", "Пси-излучение"),
-        ("thermal", "Температура"),
-        ("frost", "Холод"),
+        ("radiation", tr("Радиация", "Radiation", "Радіація")),
+        ("bio", tr("Биозаражение", "Bioinfection", "Біозараження")),
+        ("psy", tr("Пси-излучение", "Psy-emission", "Псі-випромінювання")),
+        ("thermal", tr("Температура", "Temperature", "Температура")),
+        ("frost", tr("Холод", "Frost", "Холод")),
     ];
     let mut contaminations = Vec::with_capacity(5);
     for (idx, (key, label)) in meta_channels.iter().enumerate() {
@@ -335,16 +302,18 @@ pub fn calc_build(store: &DatabaseStore, input: &BuildInput) -> Result<BuildCalc
         let limit = limits[idx];
         let overloaded = net > limit + 0.05;
         if overloaded {
-            warnings.push(format!(
-                "Превышен порог «{label}»: {:.2} > {:.2} (перегруз {:.2})",
+            warnings.push(trf!(
+                "{}: {:.1} при пороге {:.1}",
+                "{}: {:.1} with a limit of {:.1}",
+                "{}: {:.1} за порогу {:.1}",
+                label,
                 net,
-                limit,
-                net - limit
+                limit
             ));
         }
         contaminations.push(ContaminationChannel {
             key: (*key).to_string(),
-            label_ru: (*label).to_string(),
+            label: (*label).to_string(),
             raw_positive: raw_pos[idx],
             after_protection: after_prot,
             counter_reduction: counter,
@@ -357,9 +326,9 @@ pub fn calc_build(store: &DatabaseStore, input: &BuildInput) -> Result<BuildCalc
     let is_safe = warnings.is_empty();
 
     Ok(BuildCalcResult {
-        armor_name_ru,
+        armor_name,
         armor_upgrade,
-        container_name_ru,
+        container_name,
         container_slots,
         container_effectiveness: effectiveness,
         container_inner_protection: inner_protection,
@@ -368,62 +337,6 @@ pub fn calc_build(store: &DatabaseStore, input: &BuildInput) -> Result<BuildCalc
         slots: slots_out,
         warnings,
         is_safe,
-    })
-}
-
-pub fn compare_builds(
-    store: &DatabaseStore,
-    input_a: &BuildInput,
-    input_b: &BuildInput,
-) -> Result<BuildCompareResult> {
-    let build_a = calc_build(store, input_a)?;
-    let build_b = calc_build(store, input_b)?;
-    let a = &build_a.totals;
-    let b = &build_b.totals;
-
-    let metrics: Vec<(&str, &str, f32, f32, bool)> = vec![
-        ("effective_hp", "Приведённое ХП (EHP)", a.effective_hp, b.effective_hp, true),
-        ("bullet_resistance", "Пулестойкость", a.bullet_resistance, b.bullet_resistance, true),
-        ("health_bonus_pct", "Живучесть (%)", a.health_bonus_pct, b.health_bonus_pct, true),
-        ("total_hp", "Здоровье (HP)", a.total_hp, b.total_hp, true),
-        ("speed_modifier", "Скорость (%)", a.speed_modifier, b.speed_modifier, true),
-        ("sprint_speed_modifier", "Скорость бега (%)", a.sprint_speed_modifier, b.sprint_speed_modifier, true),
-        ("stamina_bonus", "Выносливость (%)", a.stamina_bonus, b.stamina_bonus, true),
-        ("stamina_regen", "Восст. выносливости (%)", a.stamina_regen, b.stamina_regen, true),
-        ("regeneration", "Регенерация (%)", a.regeneration, b.regeneration, true),
-        ("heal_efficiency", "Эффект. лечения (%)", a.heal_efficiency, b.heal_efficiency, true),
-        ("periodic_heal", "Периодич. лечение (%)", a.periodic_heal, b.periodic_heal, true),
-        ("carry_weight", "Переносимый вес (кг)", a.carry_weight, b.carry_weight, true),
-        ("stopping_protection", "Стойкость (%)", a.stopping_protection, b.stopping_protection, true),
-        ("bleeding_protection", "Защита от кровотеч. (%)", a.bleeding_protection, b.bleeding_protection, true),
-        ("total_weight", "Общий вес (кг)", a.total_weight, b.total_weight, false),
-    ];
-
-    let deltas = metrics
-        .into_iter()
-        .map(|(key, label, va, vb, hib)| {
-            let delta = vb - va;
-            let delta_pct = if va.abs() > 1e-4 {
-                (delta / va.abs()) * 100.0
-            } else {
-                0.0
-            };
-            StatDelta {
-                key: key.to_string(),
-                label_ru: label.to_string(),
-                value_a: va,
-                value_b: vb,
-                delta,
-                delta_pct,
-                higher_is_better: hib,
-            }
-        })
-        .collect();
-
-    Ok(BuildCompareResult {
-        build_a,
-        build_b,
-        deltas,
     })
 }
 

@@ -1,103 +1,67 @@
-name: "Bug Report / Сообщить о баге"
-description: "Report a crash, CV misread, overlay issue, calculator bug, or Zone Map issue in Stalzone Master / Сообщить об ошибке в Stalzone Master"
+name: "Сообщить об ошибке / Bug report"
+description: "Что-то сломалось в Skhron / Something is broken in Skhron"
 title: "[Bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        ### Как быстро приложить диагностику / How to attach diagnostics
-        1. В **Stalzone Master** откройте панель управления (`F10`) → **Логи и Баг-репорт** (или кнопку в шапке) и нажмите **«Создать диагностический архив»**.
-        2. Приложение создаст обезличенный архив **`diagnostic_bundle_v*.zip`** (имя пользователя Windows, токены API и локальные пути автоматически замаскированы).
-        3. Перетащите этот `.zip` прямо в поле **«Диагностический архив и логи»** ниже.
+        **Как приложить отчёт.** В программе открой «Настройки», затем «Диагностика» и нажми «Собрать отчёт». Получившийся zip перетащи в поле «Отчёт и картинки». Имя пользователя и токен в него не попадают.
 
-        ---
-        *In **Stalzone Master** (`F10`), open **Logs & Bug Report** to generate a sanitized `diagnostic_bundle_v*.zip` and drag-and-drop it below.*
+        **How to attach a report.** In the app open Settings, then Diagnostics, and press “Make a report”. Drag the zip into the “Report and pictures” field. Your user name and token stay out of it.
 
   - type: input
     id: version
     attributes:
-      label: "Версия приложения / App Version"
-      placeholder: "v2.0.0"
+      label: "Версия / Version"
+      placeholder: "1.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: server
+    attributes:
+      label: "Сервер / Server"
+      options:
+        - "RU"
+        - "EU, NA, SEA"
     validations:
       required: true
 
   - type: input
     id: os
     attributes:
-      label: "Операционная система и экран / OS & Display"
-      description: "Windows version, resolution, DPI scaling, Borderless/Windowed / Версия Windows, разрешение, масштаб, режим окна"
-      placeholder: "Windows 11, 1920x1080, 100%, Borderless Windowed"
-    validations:
-      required: false
-
-  - type: dropdown
-    id: launch_mode
-    attributes:
-      label: "Способ запуска / Launch Mode"
-      options:
-        - "Portable StalzoneMaster.exe (GitHub Release)"
-        - "Локальная сборка из исходников (Cargo / Tauri)"
-        - "Безопасный ручной режим (без захвата экрана)"
-    validations:
-      required: true
-
-  - type: dropdown
-    id: component
-    attributes:
-      label: "Раздел приложения / Component"
-      options:
-        - "Солвер Снеговика / Авто-CV / Оверлей"
-        - "Калькуляторы и база EXBO (Предметы / Сборки / ТТК / Бартер / Модули / Заточка)"
-        - "Интерактивная карта Зоны (Alt+M / Alt+Shift+M)"
-        - "Трей / Хоткеи / Автообновление / Общий сбой"
-    validations:
-      required: true
-
-  - type: input
-    id: bundle
-    attributes:
-      label: "Имя архива диагностики / Diagnostic Bundle Filename"
-      description: "Auto-filled by the app button / Заполняется автоматически кнопкой в приложении"
-      placeholder: "diagnostic_bundle_v2.0.0_YYYYMMDD_HHMMSS.zip"
+      label: "Windows и экран / Windows and display"
+      placeholder: "Windows 11, 1920x1080, 100%"
     validations:
       required: false
 
   - type: textarea
     id: description
     attributes:
-      label: "Что произошло? / What happened?"
-      description: "Опишите проблему: вылет, неверно прочитанная клетка, расхождение в калькуляторе, проблема с оверлеем и т.д."
-      placeholder: "Кратко опишите проблему и ожидаемое поведение..."
+      label: "Что случилось и что ты делал перед этим / What happened and what you did before it"
     validations:
       required: true
 
-  - type: textarea
-    id: steps
+  - type: input
+    id: bundle
     attributes:
-      label: "Шаги воспроизведения / Steps to Reproduce"
-      placeholder: |
-        1. Открыл Stalzone Master (Снеговик / Калькулятор ТТК / Карта Зоны)
-        2. Нажал F9 / выбрал предмет ...
-        3. Произошло ...
+      label: "Имя файла отчёта / Report file name"
+      description: "Программа заполняет это поле сама / The app fills this in"
     validations:
       required: false
 
   - type: textarea
     id: logs
     attributes:
-      label: "Диагностический архив и логи / Diagnostic Bundle & Logs"
-      description: "Перетащите файл diagnostic_bundle_*.zip сюда (drag & drop) и при необходимости приложите фрагмент лога."
-      placeholder: "Перетащите diagnostic_bundle_*.zip сюда..."
+      label: "Отчёт и картинки / Report and pictures"
     validations:
       required: false
 
   - type: checkboxes
     id: checks
     attributes:
-      label: "Проверка перед отправкой / Checklist"
+      label: "Проверка / Check"
       options:
-        - label: "Я проверил(а), что игра запущена в режиме «Окно без рамки» или «Оконный» (если баг связан с оверлеем)"
-          required: false
-        - label: "В сообщении и вложениях нет личных данных, паролей или токенов EXBO API"
+        - label: "Здесь нет паролей и токенов / There are no passwords or tokens here"
           required: true

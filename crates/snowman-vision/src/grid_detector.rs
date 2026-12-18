@@ -4,7 +4,7 @@
 
 use snowman_core::{GridCalibration, Rarity, COLS, DEFAULT_GAP_RATIO, ROWS};
 
-use crate::cell_classifier::CellClassifier;
+use crate::cell_classifier::{CellClassifier, CellDebugInfo};
 use crate::image_ops::{
     dilate_7x7, gaussian_blur_3x3, median_u8, percentile_f32, sobel_3x3_abs, BgrImage,
     IntegralImage,
@@ -39,6 +39,58 @@ pub fn compute_cell_rects(
         }
     }
     rects
+}
+
+/// Signs that the captured frame really shows the Snowman lottery.
+///
+/// A count of "valid" cells alone is not enough. An opened gray tile is matched by a deliberately
+/// loose colour rule, so gray clouds crossed by the grid lines of the in-game world map can read
+/// as 30 opened gray tiles. The map has no blue tiles, no loot colours and no mode tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LotteryEvidence {
+    /// The highlighted СНЕГОВИК / ТУРБОВИК tab right above the grid, if one is there.
+    pub tab_mode: Option<&'static str>,
+    /// Closed tiles: dark blue with a brighter blue bezel.
+    pub blue_cells: usize,
+    /// Opened tiles with a yellow or red background or border.
+    pub loot_cells: usize,
+}
+
+impl LotteryEvidence {
+    /// Closed tiles needed to accept a frame in which the tab strip cannot be read.
+    pub const MIN_BLUE_WITHOUT_TAB: usize = 8;
+    /// Coloured tiles needed next to a recognised tab.
+    pub const MIN_COLOURED_WITH_TAB: usize = 4;
+    /// Coloured tiles needed on an almost fully opened board without a readable tab.
+    pub const MIN_COLOURED_WITHOUT_TAB: usize = 14;
+
+    /// `cal` and `infos` must describe the same image.
+    pub fn measure(bgr_img: &BgrImage, cal: &GridCalibration, infos: &[CellDebugInfo]) -> Self {
+        let mut blue_cells = 0;
+        let mut loot_cells = 0;
+        for info in infos.iter().filter(|i| i.valid_lottery_cell) {
+            let obs = info.observation;
+            if !obs.opened {
+                blue_cells += 1;
+            } else if matches!(obs.bg, Rarity::Yellow | Rarity::Red)
+                || matches!(obs.border, Rarity::Yellow | Rarity::Red)
+            {
+                loot_cells += 1;
+            }
+        }
+        Self {
+            tab_mode: GridDetector::detect_game_mode(bgr_img, cal),
+            blue_cells,
+            loot_cells,
+        }
+    }
+
+    pub fn is_lottery(&self) -> bool {
+        let coloured = self.blue_cells + self.loot_cells;
+        self.blue_cells >= Self::MIN_BLUE_WITHOUT_TAB
+            || coloured >= Self::MIN_COLOURED_WITHOUT_TAB
+            || (self.tab_mode.is_some() && coloured >= Self::MIN_COLOURED_WITH_TAB)
+    }
 }
 
 /// Automatic 5x6 lottery grid detector using periodic comb correlation + color verification.

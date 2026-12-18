@@ -1,10 +1,9 @@
-// STALZONE MASTER v2.0.0 — Shared TypeScript IPC Contract
+// Data shapes shared with the Rust side (src-tauri/src/commands.rs).
 
 export type RouteId =
   | 'snowman'
   | 'stats'
   | 'patterns'
-  | 'simulator'
   | 'items'
   | 'builds'
   | 'ttk'
@@ -15,7 +14,6 @@ export type RouteId =
   | 'pda_format'
   | 'economy'
   | 'tier_list'
-  | 'map'
   | 'online_hub'
   | 'settings'
   | 'diagnostics';
@@ -24,6 +22,11 @@ export type CellState = 'unknown' | 'blue' | 'green' | 'yellow';
 export type GameMode = 'auto' | 'snowman' | 'turbovik';
 export type ThemeMode = 'winter' | 'dark';
 export type SnowfallIntensity = 'light' | 'medium' | 'blizzard';
+/** Which game servers the item data belongs to. `eu` covers every server outside the CIS. */
+export type Server = 'ru' | 'eu';
+export type Language = 'ru' | 'en' | 'uk';
+/** Language of item names. The game has no Ukrainian ones. */
+export type ItemNames = 'auto' | 'ru' | 'en';
 export type MapPreset = 'pda_center' | 'mini_tr' | 'mini_tl' | 'custom';
 
 export interface AppInfo {
@@ -36,6 +39,9 @@ export interface AppInfo {
 }
 
 export interface AppConfig {
+  server: Server;
+  language: Language;
+  item_names: ItemNames;
   hotkeys: Record<string, string>;
   capture_fps: number;
   auto_hide: boolean;
@@ -172,7 +178,18 @@ export interface CardRecord {
   }>;
 }
 
+/** Every opened cell gives a reward, so these are counts of opened cells in finished cards. */
+export interface DropStats {
+  total: number;
+  yellow: number;
+  green: number;
+  blue: number;
+  /** Cells of cards that were saved without their moves. */
+  unknown: number;
+}
+
 export interface StatsResponse {
+  drops: DropStats;
   summary: {
     total_cards: number;
     snowman_cards: number;
@@ -218,20 +235,6 @@ export interface PatternAnalysis {
   verdict: string;
 }
 
-export interface BenchmarkResult {
-  games: number;
-  solver_mean: number;
-  solver_median: number;
-  solver_p95: number;
-  solver_avg_ms_per_move: number;
-  diamond_mean: number;
-  random_mean: number;
-  solver_histogram: Record<string, number>;
-  diamond_histogram: Record<string, number>;
-  random_histogram: Record<string, number>;
-  elapsed_ms: number;
-}
-
 // --- EXBO Database & Native Calculators ---
 
 export interface DbMeta {
@@ -242,6 +245,15 @@ export interface DbMeta {
   synced_at: string;
   load_time_ms: number;
   snapshot_size_kb: number;
+  realm: 'ru' | 'global';
+}
+
+export interface CategoryEntry {
+  /** Ready filter for a search. */
+  id: string;
+  label: string;
+  count: number;
+  groups: CategoryEntry[];
 }
 
 export interface ItemStat {
@@ -249,10 +261,34 @@ export interface ItemStat {
   label: string;
   value: string;
   numeric?: number;
-  min?: number;
-  max?: number;
-  unit?: string;
-  group?: string;
+  /** The way the game paints it. */
+  tone: 'good' | 'bad' | 'neutral';
+  /** Differs from the plain item: +0 and the best common quality. */
+  changed: boolean;
+}
+
+/** An item named by a recipe. */
+export interface ItemRef {
+  item_id: string;
+  name: string;
+  rank: string;
+  icon_url: string;
+  amount: number;
+}
+
+export interface BarterSource {
+  places: string[];
+  level: number;
+  /** Any one of them is enough. */
+  offers: Array<{ money: number; trade_coins: number; items: ItemRef[] }>;
+}
+
+export interface CraftSource {
+  bench: string;
+  amount: number;
+  skills: string[];
+  energy: number;
+  items: ItemRef[];
 }
 
 export interface ItemSummary {
@@ -269,12 +305,19 @@ export interface ItemSummary {
 export interface ItemDetail extends ItemSummary {
   description: string;
   stats: ItemStat[];
-  raw_stats: Record<string, number>;
+  upgradable: boolean;
+  has_quality: boolean;
+  tradable: boolean;
+  from_anomaly: boolean;
+  barter: BarterSource[];
+  crafts: CraftSource[];
+  used_in_barter: ItemRef[];
+  used_in_crafts: ItemRef[];
 }
 
 export interface ArtifactSlotInput {
   item_id: string;
-  quality_pct: number; // 0..150
+  quality_pct: number; // 85..190
   upgrade: number; // 0..15
 }
 
@@ -363,14 +406,24 @@ export interface AttachmentItem {
   slot: string;
   rank: string;
   icon_url: string;
-  modifiers: Record<string, number>;
+  /** Ready to show, for example "Отдача -14%". */
+  effects: string[];
+}
+
+export interface ModuleStat {
+  key: string;
+  label: string;
+  unit: string;
+  base: number;
+  modified: number;
+  delta: number;
+  delta_pct: number;
+  higher_is_better: boolean;
 }
 
 export interface ModuleCalcResult {
   weapon_name: string;
-  base: Record<string, number>;
-  modified: Record<string, number>;
-  deltas_pct: Record<string, number>;
+  stats: ModuleStat[];
 }
 
 export interface BarterTarget {
@@ -400,6 +453,7 @@ export interface BarterTreeNode {
 export interface ShoppingItem {
   item_id: string;
   name: string;
+  rank: string;
   icon_url: string;
   quantity: number;
   category: string;
@@ -419,10 +473,11 @@ export interface HideoutRecipe {
   station: string;
   level: number;
   result_item: string;
+  result_rank: string;
   result_qty: number;
   energy_cost: number;
-  craft_time_sec: number;
-  ingredients: Array<{ name: string; quantity: number }>;
+  icon_url: string;
+  ingredients: Array<{ name: string; rank: string; quantity: number; icon_url: string }>;
 }
 
 export interface UpgradeCalcResult {

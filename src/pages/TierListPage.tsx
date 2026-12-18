@@ -1,301 +1,320 @@
 import { useEffect, useState } from 'react';
-import { Download, Save, Search, Trash2, X } from 'lucide-react';
+import { Download, Plus, Save, Search, Trash2 } from 'lucide-react';
 import { ItemIcon } from '../components/ItemIcon';
+import { attempt, ConfirmButton, toast } from '../components/ui';
+import { t } from '../lib/i18n';
 import { api } from '../lib/ipc';
 import type { ItemSummary, TierList } from '../types/ipc';
 
 type TierKey = 'S' | 'A' | 'B' | 'C' | 'D';
-const TIER_KEYS: TierKey[] = ['S', 'A', 'B', 'C', 'D'];
-const TIER_COLORS: Record<TierKey, string> = {
-  S: '#d99a2b',
-  A: '#4d88c4',
-  B: '#3ca374',
-  C: '#8592a6',
-  D: '#c84b4b',
-};
+const TIERS: Array<{ key: TierKey; color: string }> = [
+  { key: 'S', color: '#ff8d42' },
+  { key: 'A', color: '#f0bf4c' },
+  { key: 'B', color: '#4fc38d' },
+  { key: 'C', color: '#6fb7dc' },
+  { key: 'D', color: '#8894a0' },
+];
+const CATEGORIES = [
+  { id: 'weapon', label: t('Оружие') },
+  { id: 'armor', label: t('Броня') },
+  { id: 'artefact', label: t('Артефакты') },
+  { id: 'containers', label: t('Контейнеры') },
+  { id: '', label: t('Всё') },
+];
+
+const emptyList = (): TierList => ({
+  id: `tl_${Date.now()}`,
+  name: t('Новый тир-лист'),
+  updated_at: '',
+  tiers: { S: [], A: [], B: [], C: [], D: [] },
+});
+
+const loadImage = (src: string) =>
+  new Promise<HTMLImageElement | null>((resolve) => {
+    if (!src) return resolve(null);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+
+async function drawPng(list: TierList): Promise<Blob | null> {
+  const CELL = 112;
+  const GAP = 8;
+  const LABEL = 88;
+  const PER_ROW = 9;
+  const rows = TIERS.map((t) => Math.max(1, Math.ceil(list.tiers[t.key].length / PER_ROW)));
+  const rowHeight = (n: number) => n * (CELL + GAP) + GAP;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 32 * 2 + LABEL + PER_ROW * (CELL + GAP) + GAP;
+  canvas.height = 96 + rows.reduce((h, n) => h + rowHeight(n) + GAP, 0) + 24;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const font = (size: number, weight: number) => `${weight} ${size}px 'Onest Variable', 'Segoe UI', sans-serif`;
+  ctx.fillStyle = '#0a0d10';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#f0f3f5';
+  ctx.font = font(32, 650);
+  ctx.fillText(list.name, 32, 62, canvas.width - 64);
+
+  let y = 96;
+  for (const [i, tier] of TIERS.entries()) {
+    const h = rowHeight(rows[i]);
+    ctx.fillStyle = '#11151a';
+    ctx.beginPath();
+    ctx.roundRect(32, y, canvas.width - 64, h, 14);
+    ctx.fill();
+    ctx.fillStyle = tier.color;
+    ctx.beginPath();
+    ctx.roundRect(32, y, LABEL, h, [14, 0, 0, 14]);
+    ctx.fill();
+    ctx.fillStyle = '#0a0d10';
+    ctx.font = font(40, 750);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tier.key, 32 + LABEL / 2, y + h / 2);
+
+    const items = list.tiers[tier.key];
+    const images = await Promise.all(items.map((it) => loadImage(it.icon_url)));
+    items.forEach((it, k) => {
+      const x = 32 + LABEL + GAP + (k % PER_ROW) * (CELL + GAP);
+      const top = y + GAP + Math.floor(k / PER_ROW) * (CELL + GAP);
+      ctx.fillStyle = '#222932';
+      ctx.beginPath();
+      ctx.roundRect(x, top, CELL, CELL, 12);
+      ctx.fill();
+      const img = images[k];
+      if (img) {
+        const scale = Math.min((CELL - 10) / img.width, (CELL - 30) / img.height);
+        ctx.drawImage(img, x + (CELL - img.width * scale) / 2, top + 4 + (CELL - 30 - img.height * scale) / 2, img.width * scale, img.height * scale);
+      }
+      ctx.fillStyle = '#c6ced6';
+      ctx.font = font(12, 550);
+      ctx.fillText(it.name, x + CELL / 2, top + CELL - 13, CELL - 10);
+    });
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    y += h + GAP;
+  }
+  return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+}
 
 export function TierListPage() {
   const [saved, setSaved] = useState<TierList[]>([]);
-  const [current, setCurrent] = useState<TierList>({
-    id: 'tl_custom_1',
-    name: 'Мой тир-лист снаряжения',
-    updated_at: '',
-    tiers: { S: [], A: [], B: [], C: [], D: [] },
-  });
+  const [current, setCurrent] = useState<TierList>(emptyList);
   const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('weapon');
   const [pool, setPool] = useState<ItemSummary[]>([]);
-  const [notice, setNotice] = useState('');
+  const [target, setTarget] = useState<TierKey>('S');
+  const [over, setOver] = useState<TierKey | null>(null);
 
   useEffect(() => {
-    api.listTierLists().then((list) => {
+    attempt(() => api.listTierLists()).then((list) => {
+      if (!list) return;
       setSaved(list);
-      if (list.length > 0) setCurrent(list[0]);
+      if (list[0]) setCurrent(list[0]);
     });
   }, []);
 
   useEffect(() => {
-    api.dbSearchItems(query, undefined, undefined, 24).then(setPool);
-  }, [query]);
-
-  const assignToTier = (tier: TierKey, item: ItemSummary) => {
-    setCurrent((prev) => {
-      const next: Record<TierKey, ItemSummary[]> = { S: [], A: [], B: [], C: [], D: [] };
-      for (const k of TIER_KEYS) {
-        next[k] = prev.tiers[k].filter((x) => x.id !== item.id);
-      }
-      next[tier] = [...next[tier], item];
-      return { ...prev, tiers: next };
-    });
-  };
-
-  const removeFromTier = (tier: TierKey, id: string) => {
-    setCurrent((prev) => ({
-      ...prev,
-      tiers: { ...prev.tiers, [tier]: prev.tiers[tier].filter((x) => x.id !== id) },
-    }));
-  };
-
-  const handleSave = async () => {
-    const updated: TierList = {
-      ...current,
-      updated_at: new Date().toISOString().replace('T', ' ').slice(0, 16),
+    let cancelled = false;
+    attempt(() => api.dbSearchItems(query, category || undefined, undefined, 120)).then((r) => !cancelled && r && setPool(r));
+    return () => {
+      cancelled = true;
     };
-    await api.saveTierList(updated);
-    setSaved(await api.listTierLists());
-    setNotice('Тир-лист сохранён локально');
-  };
+  }, [query, category]);
 
-  const exportPng = () => {
-    const canvas = document.createElement('canvas');
-    const rowH = 74;
-    canvas.width = 960;
-    canvas.height = 68 + TIER_KEYS.length * rowH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.fillStyle = '#0d1117';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#e6ecf5';
-    ctx.font = 'bold 20px Segoe UI, sans-serif';
-    ctx.fillText(`STALZONE MASTER — ${current.name}`, 20, 40);
-
-    TIER_KEYS.forEach((tier, idx) => {
-      const y = 60 + idx * rowH;
-      ctx.fillStyle = '#141923';
-      ctx.fillRect(20, y, 920, rowH - 8);
-      ctx.fillStyle = TIER_COLORS[tier];
-      ctx.fillRect(20, y, 54, rowH - 8);
-      ctx.fillStyle = '#0d1117';
-      ctx.font = 'bold 24px monospace';
-      ctx.fillText(tier, 39, y + 41);
-
-      let x = 86;
-      ctx.font = '13px Segoe UI, sans-serif';
-      for (const item of current.tiers[tier]) {
-        const label = item.name.slice(0, 18);
-        const w = Math.max(104, ctx.measureText(label).width + 22);
-        if (x + w > 930) break;
-        ctx.fillStyle = '#1a2130';
-        ctx.fillRect(x, y + 12, w, 42);
-        ctx.strokeStyle = '#34435c';
-        ctx.strokeRect(x, y + 12, w, 42);
-        ctx.fillStyle = '#e6ecf5';
-        ctx.fillText(label, x + 10, y + 37);
-        x += w + 8;
-      }
+  const place = (tier: TierKey | null, item: ItemSummary) =>
+    setCurrent((prev) => {
+      const tiers = Object.fromEntries(
+        TIERS.map(({ key }) => [key, prev.tiers[key].filter((x) => x.id !== item.id)]),
+      ) as TierList['tiers'];
+      if (tier) tiers[tier] = [...tiers[tier], item];
+      return { ...prev, tiers };
     });
 
-    const a = document.createElement('a');
-    a.href = canvas.toDataURL('image/png');
-    a.download = `${current.id}.png`;
-    a.click();
-    setNotice('PNG экспортирован');
+  const used = new Set(TIERS.flatMap((t) => current.tiers[t.key].map((i) => i.id)));
+
+  const save = async () => {
+    const done = await attempt(() => api.saveTierList(current));
+    if (!done) return;
+    setSaved((await attempt(() => api.listTierLists())) ?? []);
+    toast(t('Сохранено'));
   };
+
+  const exportPng = async () => {
+    const blob = await drawPng(current).catch(() => null);
+    if (!blob) {
+      toast(t('Не получилось сделать картинку'), 'danger');
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${current.name.replace(/[\\/:*?"<>|]/g, '_') || 'tier-list'}.png`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+  };
+
+  const drag = (item: ItemSummary) => ({
+    draggable: true,
+    onDragStart: (e: React.DragEvent) => e.dataTransfer.setData('application/json', JSON.stringify(item)),
+  });
 
   return (
     <div className="stack">
-      <div className="pda-panel row-between">
-        <div className="row">
-          <input
-            className="pda-input"
-            style={{ width: 250 }}
-            value={current.name}
-            onChange={(e) => setCurrent({ ...current, name: e.target.value })}
-          />
-          {saved.length > 0 && (
-            <select
-              className="pda-select"
-              value={current.id}
-              onChange={(e) => {
-                const f = saved.find((x) => x.id === e.target.value);
-                if (f) setCurrent(f);
-              }}
-            >
-              {saved.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-        <div className="row">
-          {notice && <span className="pda-tag ok">{notice}</span>}
-          <button className="pda-btn sm" onClick={handleSave}>
-            <Save size={13} strokeWidth={1.6} />
-            Сохранить
-          </button>
-          <button className="pda-btn sm primary" onClick={exportPng}>
-            <Download size={13} strokeWidth={1.7} />
-            Экспорт PNG
-          </button>
-          <button
-            className="pda-btn sm danger"
-            onClick={async () => {
-              await api.deleteTierList(current.id);
-              setCurrent({
-                id: `tl_${Date.now()}`,
-                name: 'Новый тир-лист',
-                updated_at: '',
-                tiers: { S: [], A: [], B: [], C: [], D: [] },
-              });
-              setSaved(await api.listTierLists());
+      <div className="row">
+        <input
+          className="pda-input"
+          style={{ width: 280, background: 'var(--surface)' }}
+          aria-label={t('Название тир-листа')}
+          value={current.name}
+          onChange={(e) => setCurrent({ ...current, name: e.target.value })}
+        />
+        {saved.length > 1 && (
+          <select
+            className="pda-select"
+            style={{ background: 'var(--surface)' }}
+            aria-label={t('Открыть сохранённый')}
+            value={saved.some((t) => t.id === current.id) ? current.id : ''}
+            onChange={(e) => {
+              const found = saved.find((x) => x.id === e.target.value);
+              if (found) setCurrent(found);
             }}
           >
-            <Trash2 size={13} strokeWidth={1.6} />
-          </button>
-        </div>
+            <option value="" disabled>
+              {t('Открыть')}
+            </option>
+            {saved.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <span className="grow" />
+        <button className="pda-btn ghost icon-only" title={t('Новый тир-лист')} onClick={() => setCurrent(emptyList())}>
+          <Plus size={18} />
+        </button>
+        <ConfirmButton
+          icon={Trash2}
+          onConfirm={async () => {
+            await attempt(() => api.deleteTierList(current.id));
+            const rest = (await attempt(() => api.listTierLists())) ?? [];
+            setSaved(rest);
+            setCurrent(rest[0] ?? emptyList());
+          }}
+        />
+        <button className="pda-btn" onClick={exportPng}>
+          <Download size={16} />
+          {t('Картинка')}
+        </button>
+        <button className="pda-btn primary" onClick={save}>
+          <Save size={16} />
+          {t('Сохранить')}
+        </button>
       </div>
 
-      {/* Tier Rows */}
-      <div className="pda-panel stack" style={{ gap: 6 }}>
-        {TIER_KEYS.map((tier) => (
+      <div className="stack tight">
+        {TIERS.map(({ key, color }) => (
           <div
-            key={tier}
-            onDragOver={(e) => e.preventDefault()}
+            key={key}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setOver(key);
+            }}
+            onDragLeave={() => setOver(null)}
             onDrop={(e) => {
               e.preventDefault();
+              setOver(null);
               const raw = e.dataTransfer.getData('application/json');
-              if (raw) {
-                try {
-                  assignToTier(tier, JSON.parse(raw) as ItemSummary);
-                } catch {
-                  // ignore
-                }
-              }
+              if (raw) place(key, JSON.parse(raw) as ItemSummary);
             }}
             style={{
               display: 'flex',
-              minHeight: 58,
-              background: 'var(--bg)',
-              border: '1px solid var(--border)',
-              borderRadius: 'var(--radius)',
+              minHeight: 96,
+              background: 'var(--surface)',
+              border: `1px solid ${over === key ? color : 'var(--border)'}`,
+              borderRadius: 14,
               overflow: 'hidden',
             }}
           >
-            <div
-              className="mono"
+            <button
+              title={t('Добавлять в {0}', key)}
+              onClick={() => setTarget(key)}
               style={{
-                width: 48,
-                minWidth: 48,
-                background: TIER_COLORS[tier],
-                color: '#0d1117',
-                fontWeight: 800,
-                fontSize: 18,
-                display: 'grid',
-                placeItems: 'center',
+                width: 72,
+                flexShrink: 0,
+                border: 'none',
+                background: color,
+                color: '#0a0d10',
+                fontWeight: 750,
+                fontSize: 30,
+                opacity: target === key ? 1 : 0.62,
               }}
             >
-              {tier}
-            </div>
-            <div className="row" style={{ padding: 7, flex: 1 }}>
-              {current.tiers[tier].map((it) => (
-                <div
+              {key}
+            </button>
+            <div className="row" style={{ padding: 8, gap: 8, alignContent: 'center' }}>
+              {current.tiers[key].map((it) => (
+                <button
                   key={it.id}
-                  draggable
-                  onDragStart={(e) => e.dataTransfer.setData('application/json', JSON.stringify(it))}
-                  className="row"
-                  style={{
-                    padding: '4px 8px',
-                    background: 'var(--surface-2)',
-                    border: '1px solid var(--border-hover)',
-                    borderRadius: 'var(--radius)',
-                    cursor: 'grab',
-                  }}
+                  {...drag(it)}
+                  title={t('{0}\nНажми, чтобы убрать', it.name)}
+                  style={{ background: 'none', border: 'none', cursor: 'grab' }}
+                  onClick={() => place(null, it)}
                 >
-                  <ItemIcon src={it.icon_url} category={it.category} size={22} />
-                  <span className={`rank-${it.rank}`} style={{ fontSize: 12, fontWeight: 600 }}>
-                    {it.name}
-                  </span>
-                  <button
-                    onClick={() => removeFromTier(tier, it.id)}
-                    style={{ background: 'none', border: 'none', color: 'var(--text-dim)', cursor: 'pointer', display: 'grid' }}
-                  >
-                    <X size={12} strokeWidth={1.7} />
-                  </button>
-                </div>
+                  <ItemIcon src={it.icon_url} category={it.category} rank={it.rank} size={80} />
+                </button>
               ))}
-              {current.tiers[tier].length === 0 && (
-                <span style={{ fontSize: 11.5, color: 'var(--text-dim)' }}>
-                  Перетащите предмет сюда или выберите ниже
-                </span>
-              )}
             </div>
           </div>
         ))}
       </div>
 
-      {/* Item Pool */}
       <div className="pda-panel stack">
-        <div className="row-between">
-          <span className="pda-panel-title">Пул предметов EXBO (перетащите или нажмите букву тира)</span>
+        <div className="row">
           <div style={{ position: 'relative', width: 260 }}>
-            <Search size={13} strokeWidth={1.6} style={{ position: 'absolute', left: 9, top: 8, color: 'var(--text-dim)' }} />
+            <Search size={17} color="var(--text-dim)" style={{ position: 'absolute', left: 13, top: 11 }} />
             <input
               className="pda-input"
-              style={{ width: '100%', paddingLeft: 28 }}
+              style={{ width: '100%', paddingLeft: 39 }}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Фильтр предметов..."
+              placeholder={t('Найти предмет')}
             />
           </div>
+          <div className="chips">
+            {CATEGORIES.map((c) => (
+              <button key={c.id} className={`chip ${category === c.id ? 'active' : ''}`} onClick={() => setCategory(c.id)}>
+                {c.label}
+              </button>
+            ))}
+          </div>
+          <span className="grow" />
+          <span className="small dim">
+            {t('Нажми, чтобы добавить в')} <b style={{ color: TIERS.find((t) => t.key === target)?.color }}>{target}</b>{t(', или перетащи')}
+          </span>
         </div>
-
-        <div className="grid-3" style={{ gap: 7 }}>
-          {pool.map((item) => (
-            <div
-              key={item.id}
-              draggable
-              onDragStart={(e) => e.dataTransfer.setData('application/json', JSON.stringify(item))}
-              className="row-between"
-              style={{
-                padding: '6px 8px',
-                background: 'var(--bg)',
-                border: '1px solid var(--border)',
-                borderRadius: 'var(--radius)',
-                cursor: 'grab',
-              }}
-            >
-              <div className="row" style={{ minWidth: 0 }}>
-                <ItemIcon src={item.icon_url} category={item.category} size={24} />
-                <span className={`rank-${item.rank}`} style={{ fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(84px, 1fr))', gap: 10 }}>
+          {pool
+            .filter((i) => !used.has(i.id))
+            .map((item) => (
+              <button
+                key={item.id}
+                {...drag(item)}
+                title={item.name}
+                style={{ background: 'none', border: 'none', display: 'grid', justifyItems: 'center', gap: 5 }}
+                onClick={() => place(target, item)}
+              >
+                <ItemIcon src={item.icon_url} category={item.category} rank={item.rank} size={80} />
+                <span className="small muted ellipsis" style={{ maxWidth: 84, fontSize: 11.5 }}>
                   {item.name}
                 </span>
-              </div>
-              <div className="row" style={{ gap: 2, flexShrink: 0 }}>
-                {TIER_KEYS.map((t) => (
-                  <button
-                    key={t}
-                    className="pda-btn sm mono"
-                    style={{ padding: '0 5px', height: 22, fontSize: 10.5 }}
-                    onClick={() => assignToTier(t, item)}
-                  >
-                    {t}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))}
+              </button>
+            ))}
         </div>
       </div>
     </div>

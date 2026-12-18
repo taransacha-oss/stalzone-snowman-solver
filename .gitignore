@@ -43,7 +43,8 @@ community_boards_*.json
 
 # Explicitly keep precomputed opening book and compiled EXBO snapshot tracked in git
 !data/opening_book.json
-!data/exbo_db.zst
+!data/exbo_db_ru.zst
+!data/exbo_db_global.zst
 
 # OS & IDE files
 .DS_Store

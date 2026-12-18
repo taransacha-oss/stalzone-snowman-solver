@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use app_i18n::tr;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use url::Url;
@@ -19,15 +20,15 @@ use win32_overlay::{
     set_window_layered_opacity,
 };
 
-use crate::config::{validate_map_url, AppConfig};
+use crate::config::{AppConfig, APP_NAME};
 
 pub const MAP_WINDOW_LABEL: &str = "map_overlay";
 
 const COMPACT_MAP_CSS_JS: &str = r#"
 (function() {
-  if (document.getElementById('sz-master-compact-css')) return;
+  if (document.getElementById('skhron-compact-css')) return;
   const style = document.createElement('style');
-  style.id = 'sz-master-compact-css';
+  style.id = 'skhron-compact-css';
   style.textContent = `
     header, footer, nav[aria-label="Footer"], .cookie-banner, [class*="ad-banner"] {
       display: none !important;
@@ -116,7 +117,7 @@ pub fn get_map_state(
         click_through: cfg.map_click_through,
         preset: cfg.map_preset.clone(),
         opacity: cfg.map_opacity,
-        url: cfg.map_url.clone(),
+        url: cfg.map_page(),
         compact_css: cfg.map_compact_css,
         exclude_capture: cfg.map_exclude_capture,
         auto_unload_minutes: cfg.map_auto_unload_minutes,
@@ -152,12 +153,12 @@ pub fn ensure_map_window(
         return Ok(win);
     }
 
-    let safe_url = validate_map_url(&cfg.map_url);
-    let parsed = Url::parse(&safe_url).map_err(|e| format!("Invalid map URL: {}", e))?;
+    let safe_url = cfg.map_page();
+    let url = WebviewUrl::External(Url::parse(&safe_url).map_err(|e| e.to_string())?);
     let (x, y, w, h) = compute_preset_rect(&cfg.map_preset, &cfg.map_rect);
 
-    let mut builder = WebviewWindowBuilder::new(app, MAP_WINDOW_LABEL, WebviewUrl::External(parsed))
-        .title("Карта Зоны — STALZONE Master")
+    let mut builder = WebviewWindowBuilder::new(app, MAP_WINDOW_LABEL, url)
+        .title(format!("{} — {APP_NAME}", tr("Карта Зоны", "Zone map", "Мапа Зони")))
         .decorations(true)
         .always_on_top(true)
         .skip_taskbar(true)
@@ -233,7 +234,7 @@ pub fn sync_map_window_styles(
             let _ = win.set_size(PhysicalSize::new(w as u32, h as u32));
         }
         if navigate {
-            let safe_url = validate_map_url(&cfg.map_url);
+            let safe_url = cfg.map_page();
             if let Ok(parsed) = Url::parse(&safe_url) {
                 let _ = win.navigate(parsed);
             }
@@ -270,7 +271,7 @@ pub fn spawn_map_auto_unload_watcher(
     tracker: Arc<Mutex<MapRuntimeTracker>>,
 ) {
     std::thread::Builder::new()
-        .name("stalzone-map-reaper".to_string())
+        .name("skhron-map-reaper".to_string())
         .spawn(move || loop {
             std::thread::sleep(Duration::from_secs(15));
             let (auto_mins, cfg_snap) = match config.lock() {

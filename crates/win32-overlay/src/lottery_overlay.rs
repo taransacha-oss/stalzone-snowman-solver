@@ -7,6 +7,7 @@
 //!   (0 chroma AA fringe, 0 leaked pixels in GDI/DXGI capture)
 //! - Zero animation timers — repaints ONLY when board/config state changes (0% CPU/GPU idle!).
 
+use app_i18n::{tr, trf};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
@@ -62,24 +63,20 @@ const CHROMA_DIB: u32 = dib_rgb(
     OVERLAY_CHROMA_RGB.2,
 );
 
-// Restrained Tactical PDA HUD palette (100% opaque)
-const COL_SURFACE: u32 = dib_rgb(20, 25, 35); // #141923
-const COL_SURFACE_DARK: u32 = dib_rgb(13, 17, 23); // #0d1117
-const COL_BORDER: u32 = dib_rgb(42, 56, 78); // #2a384e
-const COL_GOLD_BRIGHT: u32 = dib_rgb(245, 185, 66); // #f5b942 (#1 best move)
-const COL_GOLD_DEEP: u32 = dib_rgb(217, 154, 43); // #d99a2b
-const COL_STEEL_PRIMARY: u32 = dib_rgb(77, 136, 196); // #4d88c4 (#2/#3 & status)
-const COL_STEEL_BRIGHT: u32 = dib_rgb(116, 174, 232); // #74aee8
-const COL_OK_GREEN: u32 = dib_rgb(60, 163, 116); // #3ca374
-const COL_WARN_RED: u32 = dib_rgb(200, 75, 75); // #c84b4b
-const COL_MUTED_ZERO: u32 = dib_rgb(92, 106, 126); // #5c6a7e
+// Same palette as the app window, see `src/styles/pda.css` (100% opaque)
+const COL_SURFACE: u32 = dib_rgb(17, 21, 26); // #11151a
+const COL_SURFACE_DARK: u32 = dib_rgb(20, 20, 23); // #141417
+const COL_BORDER: u32 = dib_rgb(50, 60, 71); // #323c47
+const COL_BEST: u32 = dib_rgb(255, 141, 66); // #ff8d42 (best move)
+const COL_GOLD: u32 = dib_rgb(240, 191, 76); // #f0bf4c (Turbovik)
+const COL_FROST: u32 = dib_rgb(165, 211, 232); // #a5d3e8 (second and third moves)
+const COL_OK_GREEN: u32 = dib_rgb(79, 195, 141); // #4fc38d
+const COL_WARN_RED: u32 = dib_rgb(242, 99, 111); // #f2636f
+const COL_MUTED_ZERO: u32 = dib_rgb(108, 120, 132); // #6c7884
 
-const TXT_LIGHT: u32 = colorref(230, 236, 245); // #e6ecf5
-const TXT_MUTED: u32 = colorref(138, 152, 172); // #8a98ac
-const TXT_GOLD: u32 = colorref(245, 185, 66); // #f5b942
-const TXT_STEEL: u32 = colorref(116, 174, 232); // #74aee8
-const TXT_GREEN: u32 = colorref(94, 204, 152); // #5ecc98
-const TXT_RED: u32 = colorref(235, 110, 110); // #eb6e6e
+const TXT_LIGHT: u32 = colorref(240, 243, 245); // #f0f3f5
+const TXT_MUTED: u32 = colorref(154, 165, 176); // #9aa5b0
+const TXT_ON_BEST: u32 = colorref(28, 13, 3); // #1c0d03
 
 static CLASS_COUNTER: AtomicUsize = AtomicUsize::new(1);
 
@@ -154,7 +151,7 @@ impl Default for OverlayState {
             clicks_made: 0,
             expected_total_clicks: 0.0,
             recommendations: Vec::new(),
-            hotkeys_hint: "[F7] Мини  [F8] Скрыть  [F9] Сетка  [F10] Меню".to_string(),
+            hotkeys_hint: "F7 вид    F8 пауза    F9 поле    F10 меню".to_string(),
         }
     }
 }
@@ -304,8 +301,8 @@ fn run_overlay_thread(shared: Arc<Mutex<SharedOverlayData>>, ready_tx: mpsc::Sen
     unsafe {
         let hinstance = GetModuleHandleW(null());
         let id = CLASS_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let class_name = to_wide(&format!("StalzoneMasterOverlayClass_{}", id));
-        let window_title = to_wide("Stalzone Master HUD Overlay");
+        let class_name = to_wide(&format!("SkhronOverlayClass_{}", id));
+        let window_title = to_wide("Skhron overlay");
 
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -573,14 +570,14 @@ unsafe fn paint_overlay_window(hwnd: HWND) {
         let is_dark = state.theme.eq_ignore_ascii_case("dark");
         let surface_col = if is_dark { COL_SURFACE_DARK } else { COL_SURFACE };
 
-        let (accent_col, status_txt_col, status_label) = if state.conflict_warning {
-            (COL_WARN_RED, TXT_RED, "КОНФЛИКТ СОСТОЯНИЯ")
+        let (accent_col, status_label) = if state.conflict_warning {
+            (COL_WARN_RED, tr("Поле прочитано с ошибкой", "The board was misread", "Поле прочитано з помилкою"))
         } else if state.yellows_found >= 4 {
-            (COL_OK_GREEN, TXT_GREEN, "4/4 КАРТА ЗАКРЫТА")
+            (COL_OK_GREEN, tr("Все призы найдены", "All prizes found", "Усі призи знайдено"))
         } else if state.game_mode == "turbovik" {
-            (COL_GOLD_DEEP, TXT_GOLD, "ТУРБОВИК x10")
+            (COL_GOLD, tr("Турбовик", "Turbo", "Турбовик"))
         } else {
-            (COL_STEEL_PRIMARY, TXT_STEEL, "СНЕГОВИК x1")
+            (COL_FROST, tr("Снеговик", "Snowman", "Сніговик"))
         };
 
         canvas.fill_rect(bar_x, bar_y, bar_w, bar_h, surface_col);
@@ -588,14 +585,11 @@ unsafe fn paint_overlay_window(hwnd: HWND) {
         // Left accent stripe
         canvas.fill_rect(bar_x, bar_y, (4.0 * dpi_scale).round() as i32, bar_h, accent_col);
 
-        let ev_part = if state.expected_total_clicks > 0.1 {
-            format!(" | EV {:.1}", state.expected_total_clicks)
-        } else {
-            String::new()
-        };
-        let left_text = format!(
-            " {}  |  {}/4  |  Клик {}{}",
-            status_label, state.yellows_found, state.clicks_made, ev_part
+        let left_text = trf!(
+            " {}    призы {}/4    ход {}",
+            " {}    prizes {}/4    move {}",
+            " {}    призи {}/4    хід {}",
+            status_label, state.yellows_found, state.clicks_made
         );
         text_cmds.push(TextCmd {
             rect: RECT {
@@ -605,7 +599,7 @@ unsafe fn paint_overlay_window(hwnd: HWND) {
                 bottom: bar_y + bar_h,
             },
             text: left_text,
-            color: status_txt_col,
+            color: TXT_LIGHT,
             align: DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             bold: true,
             font_px: (13.0 * dpi_scale).round() as i32,
@@ -642,7 +636,7 @@ unsafe fn paint_overlay_window(hwnd: HWND) {
             }
         }
 
-        // 3. Top-3 Recommendations (#1 amber-gold, #2/#3 steel-blue)
+        // 3. Top-3 Recommendations (orange for the best, frost for the other two)
         if state.yellows_found < 4 {
             for (rank, rec) in state.recommendations.iter().take(3).enumerate() {
                 if rec.cell >= 30 {
@@ -655,28 +649,23 @@ unsafe fn paint_overlay_window(hwnd: HWND) {
                 let lx = sx - ox;
                 let ly = sy - oy;
 
-                let (outer_col, inner_col, badge_txt_col, thickness, bracket_len) = if rank == 0 {
+                let (outer_col, thickness, bracket_len) = if rank == 0 {
                     (
-                        COL_GOLD_BRIGHT,
-                        COL_GOLD_DEEP,
-                        TXT_GOLD,
+                        COL_BEST,
                         (3.0 * dpi_scale).round() as i32,
                         (cw.min(ch) / 4).max(10),
                     )
                 } else {
                     (
-                        COL_STEEL_PRIMARY,
-                        COL_STEEL_BRIGHT,
-                        TXT_STEEL,
+                        COL_FROST,
                         (2.0 * dpi_scale).round() as i32,
                         (cw.min(ch) / 5).max(8),
                     )
                 };
 
                 if rank == 0 {
-                    // Crisp tactical double frame + corner brackets for #1 best move
-                    canvas.stroke_rect(lx + 1, ly + 1, cw - 2, ch - 2, 1, inner_col);
-                    canvas.draw_corner_brackets(lx, ly, cw, ch, bracket_len, thickness, outer_col);
+                    // The best move gets a full frame, the other two only corners
+                    canvas.stroke_rect(lx, ly, cw, ch, thickness, outer_col);
                 } else {
                     canvas.draw_corner_brackets(lx, ly, cw, ch, bracket_len, thickness, outer_col);
                 }
@@ -687,11 +676,11 @@ unsafe fn paint_overlay_window(hwnd: HWND) {
                 let pill_x = lx + (cw - pill_w) / 2;
                 let pill_y = ly + (4.0 * dpi_scale).round() as i32;
 
-                canvas.fill_rect(pill_x, pill_y, pill_w, pill_h, surface_col);
+                canvas.fill_rect(pill_x, pill_y, pill_w, pill_h, if rank == 0 { outer_col } else { surface_col });
                 canvas.stroke_rect(pill_x, pill_y, pill_w, pill_h, 1, outer_col);
 
                 let pct = (rec.prob_yellow * 100.0).round() as i32;
-                let badge = format!("#{} {}%", rank + 1, pct);
+                let badge = format!("{}%", pct);
                 text_cmds.push(TextCmd {
                     rect: RECT {
                         left: pill_x,
@@ -700,7 +689,7 @@ unsafe fn paint_overlay_window(hwnd: HWND) {
                         bottom: pill_y + pill_h,
                     },
                     text: badge,
-                    color: if rank == 0 { badge_txt_col } else { TXT_LIGHT },
+                    color: if rank == 0 { TXT_ON_BEST } else { TXT_LIGHT },
                     align: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                     bold: rank == 0,
                     font_px: (if rank == 0 { 12.0 } else { 11.0 } * dpi_scale).round() as i32,
