@@ -3,7 +3,8 @@
     Packages Stalzone Master v2.x portable Win64 ZIP and SHA256SUMS.txt.
 
 .DESCRIPTION
-    Stages StalzoneMaster.exe together with runtime data (data/exbo_db.zst,
+    Stages StalzoneMaster.exe (plus the StalzoneSnowmanSolver.exe v1.1.0 compatibility shim)
+    together with runtime data (data/exbo_db.zst,
     data/opening_book.json), assets/app_icon.ico, LICENSE, and README.md into
     dist/StalzoneMaster/, creates dist/StalzoneMaster-v<ver>-win64.zip, and
     writes dist/SHA256SUMS.txt.
@@ -226,6 +227,17 @@ New-Item -ItemType Directory -Path (Join-Path $StageDir "assets") -Force | Out-N
 
 # Copy executable
 Copy-Item -LiteralPath $ResolvedExe -Destination (Join-Path $StageDir "StalzoneMaster.exe") -Force
+
+# Copy the StalzoneSnowmanSolver.exe shim (crates/legacy-launcher). The v1.1.0 updater relaunches
+# that file name after extracting, and old shortcuts point at it; the shim starts StalzoneMaster.exe.
+$LegacyShim = Join-Path $ExeDir "StalzoneSnowmanSolver.exe"
+if (Test-Path -LiteralPath $LegacyShim) {
+    Copy-Item -LiteralPath $LegacyShim -Destination (Join-Path $StageDir "StalzoneSnowmanSolver.exe") -Force
+} elseif ($RequireStaticMsvc) {
+    throw "Missing $LegacyShim (build it with: cargo build --release -p legacy-launcher). Required for the v1.1.0 upgrade path."
+} else {
+    Write-Warning "StalzoneSnowmanSolver.exe shim not found beside the binary; v1.1.0 auto-update would relaunch the old build."
+}
 
 # Optional WebView2Loader.dll for local GNU builds only (MSVC statically links it)
 if (($IncludeWebView2Dll -or $IsGnuBuild) -and (-not $RequireStaticMsvc)) {

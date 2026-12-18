@@ -5,6 +5,7 @@ members = [
     "crates/snowman-vision",
     "crates/stalzone-db",
     "crates/win32-overlay",
+    "crates/legacy-launcher",
     "src-tauri",
 ]
 

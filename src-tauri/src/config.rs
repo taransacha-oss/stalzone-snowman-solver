@@ -346,6 +346,8 @@ impl AppPaths {
         let icon_cache_dir = data_dir.join("icon_cache");
         let _ = fs::create_dir_all(&logs_dir);
 
+        restore_bundled_asset(&data_dir, &app_dir, "opening_book.json", BUNDLED_OPENING_BOOK);
+        restore_bundled_asset(&data_dir, &app_dir, "exbo_db.zst", BUNDLED_EXBO_DB);
         let opening_book_path = find_asset_file(&data_dir, &app_dir, "opening_book.json");
         let exbo_db_path = find_asset_file(&data_dir, &app_dir, "exbo_db.zst");
 
@@ -399,6 +401,21 @@ fn find_asset_file(data_dir: &Path, app_dir: &Path, filename: &str) -> PathBuf {
     in_data
 }
 
+/// Runtime snapshots compiled into the binary, so the app works even when `data/` lacks them.
+/// The v1.1.0 portable updater never copies the archive's `data/` folder (it only preserves the
+/// user's own), so without this a v1.1.0 -> v2.0.0 upgrade would start with no EXBO database.
+const BUNDLED_EXBO_DB: &[u8] = include_bytes!("../../data/exbo_db.zst");
+const BUNDLED_OPENING_BOOK: &[u8] = include_bytes!("../../data/opening_book.json");
+
+/// Write a bundled snapshot into `data_dir` when no copy exists in either data location.
+/// Never overwrites an existing file (a newer synced snapshot or the user's own book stays).
+fn restore_bundled_asset(data_dir: &Path, app_dir: &Path, filename: &str, bytes: &[u8]) -> bool {
+    if data_dir.join(filename).is_file() || app_dir.join("data").join(filename).is_file() {
+        return false;
+    }
+    atomic_write_bytes(&data_dir.join(filename), bytes).is_ok()
+}
+
 fn is_dir_writable(dir: &Path) -> bool {
     if fs::create_dir_all(dir).is_err() {
         return false;
@@ -441,6 +458,11 @@ pub fn strip_utf8_bom(s: &str) -> &str {
 
 /// Atomic UTF-8 text write via sibling temp file + flush + `sync_all` + rename.
 pub fn atomic_write_text(path: &Path, content: &str) -> std::io::Result<()> {
+    atomic_write_bytes(path, content.as_bytes())
+}
+
+/// Atomic binary write via sibling temp file + flush + `sync_all` + rename.
+pub fn atomic_write_bytes(path: &Path, content: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -454,7 +476,7 @@ pub fn atomic_write_text(path: &Path, content: &str) -> std::io::Result<()> {
     let tmp_path = path.with_file_name(tmp_name);
     {
         let mut f = File::create(&tmp_path)?;
-        f.write_all(content.as_bytes())?;
+        f.write_all(content)?;
         f.flush()?;
         let _ = f.sync_all();
     }
@@ -502,4 +524,37 @@ pub fn save_config(cfg: &AppConfig, path: &Path) -> std::io::Result<()> {
     let json = serde_json::to_string_pretty(&clean)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     atomic_write_text(path, &json)
+}
+
+#[cfg(test)]
+mod bundled_asset_tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("stalzone_bundled_{}_{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("data")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn restores_missing_snapshot_after_legacy_upgrade() {
+        // v1.1.0 updater layout: data/ holds only the user's files, no exbo_db.zst.
+        let root = temp_root("restore");
+        let data = root.join("data");
+        assert!(restore_bundled_asset(&data, &root, "exbo_db.zst", BUNDLED_EXBO_DB));
+        assert_eq!(fs::read(data.join("exbo_db.zst")).unwrap(), BUNDLED_EXBO_DB);
+        assert!(stalzone_db::DatabaseStore::load_from_file(&data.join("exbo_db.zst")).is_ok());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn never_overwrites_existing_snapshot() {
+        let root = temp_root("keep");
+        let data = root.join("data");
+        fs::write(data.join("opening_book.json"), b"{\"user\":true}").unwrap();
+        assert!(!restore_bundled_asset(&data, &root, "opening_book.json", BUNDLED_OPENING_BOOK));
+        assert_eq!(fs::read(data.join("opening_book.json")).unwrap(), b"{\"user\":true}");
+        let _ = fs::remove_dir_all(&root);
+    }
 }

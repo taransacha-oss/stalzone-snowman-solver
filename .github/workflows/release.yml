@@ -47,7 +47,9 @@ jobs:
         run: cargo test --workspace
 
       - name: Build standalone MSVC release executable
-        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+        run: |
+          cargo build --release --manifest-path src-tauri/Cargo.toml
+          cargo build --release -p legacy-launcher
 
       - name: Package portable Win64 ZIP and SHA256SUMS.txt
         shell: pwsh
@@ -90,6 +92,7 @@ jobs:
 
           $required = @(
             "StalzoneMaster/StalzoneMaster.exe",
+            "StalzoneMaster/StalzoneSnowmanSolver.exe",
             "StalzoneMaster/data/exbo_db.zst",
             "StalzoneMaster/data/opening_book.json",
             "StalzoneMaster/assets/app_icon.ico",
